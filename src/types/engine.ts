@@ -590,6 +590,14 @@ export interface XbaosBridge {
   meeting: {
     root: () => Promise<{ root: string; defaultRoot: string }>
     setRoot: (dir: string) => Promise<{ ok: boolean; root: string }>
+    /** 纪要自己的「结束后区分讲话人」开关，与字幕页那个解耦 */
+    getDiarize: () => Promise<{ diarize: boolean }>
+    setDiarize: (on: boolean) => Promise<{ diarize: boolean }>
+    /** 纪要的识别语言：zh / en / auto */
+    getLanguage: () => Promise<{ language: string }>
+    setLanguage: (language: string) => Promise<{ language: string }>
+    /** 纪要根目录占用 */
+    stats: () => Promise<{ bytes: number; files: number; rows: number }>
     openRoot: () => Promise<{ ok: boolean }>
     list: () => Promise<{ root: string; rows: MeetingSummary[] }>
     create: (opts?: {

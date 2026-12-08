@@ -23,9 +23,12 @@ import { PlayableCache, needsSystemDecoder } from './media-cache.js'
 import { concatWav } from './wav-export.js'
 import {
   createNote as meetingCreate,
+  getDiarize as meetingGetDiarize,
+  getLanguage as meetingGetLanguage,
   getRoot as meetingRoot,
   listNotes as meetingList,
   mergeChunks as meetingMerge,
+  notesStats as meetingStats,
   openRoot as meetingOpenRoot,
   readAsset as meetingReadAsset,
   readClipboardImage,
@@ -36,6 +39,8 @@ import {
   saveAsset as meetingSaveAsset,
   saveChunk as meetingSaveChunk,
   saveReport as meetingSaveReport,
+  setDiarize as meetingSetDiarize,
+  setLanguage as meetingSetLanguage,
   setRoot as meetingSetRoot,
   writeNote as meetingWrite,
 } from './meeting.js'
@@ -2618,6 +2623,11 @@ function registerIpc() {
    */
   ipcMain.handle('meeting:root', () => meetingRoot())
   ipcMain.handle('meeting:setRoot', (_event, dir) => meetingSetRoot(dir))
+  ipcMain.handle('meeting:diarize', () => meetingGetDiarize())
+  ipcMain.handle('meeting:setDiarize', (_event, on) => meetingSetDiarize(on))
+  ipcMain.handle('meeting:language', () => meetingGetLanguage())
+  ipcMain.handle('meeting:setLanguage', (_event, language) => meetingSetLanguage(language))
+  ipcMain.handle('meeting:stats', () => meetingStats())
   ipcMain.handle('meeting:openRoot', () => meetingOpenRoot())
   ipcMain.handle('meeting:list', () => meetingList())
   ipcMain.handle('meeting:create', (_event, opts) => meetingCreate(opts ?? {}))

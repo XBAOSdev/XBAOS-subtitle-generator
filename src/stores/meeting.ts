@@ -20,7 +20,8 @@ import {
   type Paragraph,
 } from '@/utils/paragraphs'
 import { punctuateCues } from '@/utils/punct'
-import { assignSpeakers } from '@/utils/speaker'
+import { isLikelyHallucination } from '@/utils/hallucination'
+import { assignSpeakers, migrateSpeakerMapping, normalizeSpeakerIndexes } from '@/utils/speaker'
 import { encodeWav } from '@/utils/wav'
 import { joinPath, nameOf } from '@/utils/path'
 import { confirmDestructive } from '@/utils/confirm'
@@ -33,8 +34,14 @@ import { useSettingsStore } from '@/stores/settings'
 /* ------------------------------------------------------------------ 常量 */
 
 /** 采集统一到 16k 单声道：一小时约 115MB，且引擎本来就要 16k */
-const TARGET_RATE = 16000
-/** VAD 帧长（30ms） */
+/** 音源的中文名，通知里用 */
+const SOURCE_LABEL: Record<'mic' | 'system' | 'mix', string> = {
+  mic: '麦克风',
+  system: '系统声音',
+  mix: '麦克风与系统声音',
+}
+
+const TARGET_RATE = 16000/** VAD 帧长（30ms） */
 const FRAME = 480
 /** 连续静音超过这个长度就切段 */
 const SILENCE_CUT_SEC = 0.4
@@ -60,6 +67,11 @@ export const useMeetingStore = defineStore('meeting', () => {
   const rows = ref<MeetingSummary[]>([])
   const root = ref('')
   const defaultRoot = ref('')
+  /** 结束后是否区分讲话人。纪要自己一份，与字幕页那个开关解耦，默认开 */
+  const diarizeOn = ref(true)
+  /** 识别语言：zh / en / auto。默认中文，理由见 meeting.js 的 getLanguage */
+  const language = ref<'zh' | 'en' | 'auto'>('zh')
+  const stats = ref<{ bytes: number; files: number; rows: number } | null>(null)
   const loading = ref(false)
   const listQuery = ref('')
 
@@ -90,6 +102,22 @@ export const useMeetingStore = defineStore('meeting', () => {
     return phase.value === 'idle' && d.state === 'closed'
   })
 
+  /**
+   * 讲话人的编号是否已经定下来。
+   *
+   * 区分是录音结束后一次做完的，在那之前每条段落的 `speaker` 都还是 0 ——
+   * 那是占位不是结论，界面上不能拿它拼成「讲话人 1」，否则看起来像
+   * 系统认定这场会只有一个人说话。
+   *
+   * 单独一个开关而不是复用 `canEdit`：将来如果做成了录音中增量区分，
+   * 这里的判断要跟着变，而编辑权限的语义与它无关。
+   */
+  const speakersSettled = computed(() => {
+    const d = doc.value
+    if (!d) return false
+    return phase.value === 'idle' && d.state === 'closed'
+  })
+
   function speakerName(index: number): string {
     const map = doc.value?.speakers?.mapping ?? {}
     const named = map[String(index)]
@@ -114,10 +142,12 @@ export const useMeetingStore = defineStore('meeting', () => {
   const pending = ref(0)
   const recordingSource = ref<'mic' | 'system' | 'mix'>('mix')
   const level = ref(0)
+  /** 收尾里的分步文案。区分讲话人可能要几十秒，界面得说清在干什么 */
+  const finalizeStep = ref('')
 
   const isRecording = computed(() => phase.value === 'recording' || phase.value === 'paused')
   const statusText = computed(() => {
-    if (phase.value === 'finishing') return '正在收尾'
+    if (phase.value === 'finishing') return finalizeStep.value || '正在收尾'
     if (phase.value === 'paused') return '已暂停'
     if (phase.value === 'recording') return '录音中'
     return doc.value?.state === 'closed' ? '已结束' : '未开始'
@@ -133,6 +163,9 @@ export const useMeetingStore = defineStore('meeting', () => {
   let ctx: AudioContext | null = null
   let streams: MediaStream[] = []
   let proc: ScriptProcessorNode | null = null
+  /** 混音节点：切换音源时它不动，只换上面挂着的几路采集 */
+  let mixerNode: GainNode | null = null
+  let sourceNodes: MediaStreamAudioSourceNode[] = []
   let chunkBuf = new Float32Array(TARGET_RATE * 30)
   let chunkLen = 0
   let scanPos = 0
@@ -153,6 +186,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     const api = bridge()
     if (!api) {
       loadDemoRows()
+      void loadStats()
       return
     }
     loading.value = true
@@ -162,10 +196,51 @@ export const useMeetingStore = defineStore('meeting', () => {
       root.value = result.root
       const info = await api.root()
       defaultRoot.value = info.defaultRoot
+      diarizeOn.value = (await api.getDiarize()).diarize
+      language.value = (await api.getLanguage()).language as 'zh' | 'en' | 'auto'
+      void loadStats()
     } catch (err) {
       ui.notify('error', '读取纪要失败', err instanceof Error ? err.message : String(err))
     } finally {
       loading.value = false
+    }
+  }
+
+  /** 纪要目录一共占了多少。整目录递归累加，可能在几百 MB 上花一两秒 */
+  async function loadStats(): Promise<void> {
+    const api = bridge()
+    if (!api) {
+      stats.value = { bytes: 0, files: 0, rows: 0 }
+      return
+    }
+    try {
+      stats.value = await api.stats()
+    } catch {
+      stats.value = null
+    }
+  }
+
+  async function setDiarize(on: boolean): Promise<void> {
+    diarizeOn.value = on
+    const api = bridge()
+    if (!api) return
+    try {
+      const result = await api.setDiarize(on)
+      diarizeOn.value = result.diarize
+    } catch (err) {
+      ui.notify('error', '设置没有保存', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function setLanguage(next: 'zh' | 'en' | 'auto'): Promise<void> {
+    language.value = next
+    const api = bridge()
+    if (!api) return
+    try {
+      const result = await api.setLanguage(next)
+      language.value = result.language as 'zh' | 'en' | 'auto'
+    } catch (err) {
+      ui.notify('error', '设置没有保存', err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -234,6 +309,11 @@ export const useMeetingStore = defineStore('meeting', () => {
   /* ---------------------------------------------------------------- 打开与关闭 */
 
   async function open(id: string): Promise<boolean> {
+    // 收尾中换项目，正在改的那份会失去落盘目标（理由见 back()）
+    if (phase.value === 'finishing') {
+      ui.notify('info', '正在收尾', '讲话人区分还没结束，稍等一下再打开别的纪要')
+      return false
+    }
     const api = bridge()
     if (!api) {
       loadDemoDoc(id)
@@ -275,7 +355,18 @@ export const useMeetingStore = defineStore('meeting', () => {
 
   /** 返回列表。录音中先问一句，避免误触把录音丢了 */
   async function back(): Promise<boolean> {
-    if (isRecording.value || phase.value === 'finishing') {
+    /*
+     * 收尾进行中不许走。
+     *
+     * 收尾里最耗时的就是讲话人区分，整段音频跑一次可能十几秒到几分钟；
+     * 这期间 `doc` 还在被改写，而 `persist()` 取的是**当前**活动项目 ——
+     * 一旦在这里 closeActive()，后面的写盘会落空，这一场的区分结果就丢了。
+     */
+    if (phase.value === 'finishing') {
+      ui.notify('info', '正在收尾', '讲话人区分还没结束，稍等一下再返回')
+      return false
+    }
+    if (isRecording.value) {
       const ok = await confirmDestructive({
         title: '正在录音，返回会先终止',
         message: '返回列表会立即结束录音并保存。',
@@ -467,7 +558,8 @@ export const useMeetingStore = defineStore('meeting', () => {
       audio,
       model: settings.modelFile || undefined,
       arch: settings.arch,
-      language: settings.language,
+      // 纪要用自己那份语言设置：分段识别让自动检测变得不可靠（见 meeting.js 的 getLanguage）
+      language: language.value,
     })
     if (!result.ok && !result.segments?.length) {
       throw new Error(result.message || '引擎没有返回内容')
@@ -482,6 +574,8 @@ export const useMeetingStore = defineStore('meeting', () => {
         speaker: 0,
       }))
       .filter((seg) => seg.text && seg.end > seg.start)
+      // 没有语音的片段会被模型编成「(音乐)」或一整句日语，别让它进纪要
+      .filter((seg) => !isLikelyHallucination(seg.text, language.value))
 
     if (segments.length) {
       d.segments.push(...segments)
@@ -535,7 +629,8 @@ export const useMeetingStore = defineStore('meeting', () => {
     return true
   }
 
-  async function openStream(source: 'mic' | 'system' | 'mix'): Promise<void> {
+  /** 按来源拿到一路或多路音频流。切换来源时只换这一层，不动下面的处理管线 */
+  async function createStreams(source: 'mic' | 'system' | 'mix'): Promise<MediaStream[]> {
     const md = navigator.mediaDevices
     if (!md) throw new Error('这台机器没有可用的音频采集接口')
     const collected: MediaStream[] = []
@@ -556,16 +651,46 @@ export const useMeetingStore = defineStore('meeting', () => {
       collected.push(sys)
     }
     if (!collected.length) throw new Error('至少选择一种录音来源')
+    return collected
+  }
+
+  /** 把几路流接到混音节点上 */
+  function attachStreams(next: MediaStream[]): void {
+    const target = mixerNode
+    if (!target) return
+    for (const stream of next) {
+      const node = ctx?.createMediaStreamSource(stream)
+      if (!node) continue
+      node.connect(target)
+      sourceNodes.push(node)
+    }
+    streams = next
+  }
+
+  /** 断掉当前的采集，但保留音频上下文与混音节点 */
+  function detachStreams(): void {
+    for (const node of sourceNodes) {
+      try {
+        node.disconnect()
+      } catch {
+        // 已经断开的节点再断一次会抛，忽略
+      }
+    }
+    sourceNodes = []
+    streams.forEach((stream) => stream.getTracks().forEach((track) => track.stop()))
+    streams = []
+  }
+
+  async function openStream(source: 'mic' | 'system' | 'mix'): Promise<void> {
+    const collected = await createStreams(source)
 
     const audioCtx = new AudioContext({ sampleRate: TARGET_RATE })
     await audioCtx.resume()
     const mixer = audioCtx.createGain()
     mixer.gain.value = 1
 
-    for (const stream of collected) {
-      const node = audioCtx.createMediaStreamSource(stream)
-      node.connect(mixer)
-    }
+    ctx = audioCtx
+    mixerNode = mixer
 
     const processor = audioCtx.createScriptProcessor(4096, 2, 1)
     processor.channelCount = 2
@@ -579,10 +704,40 @@ export const useMeetingStore = defineStore('meeting', () => {
     mute.connect(audioCtx.destination)
 
     processor.onaudioprocess = onAudio
-
-    ctx = audioCtx
     proc = processor
-    streams = collected
+
+    attachStreams(collected)
+  }
+
+  /**
+   * 录音中换音源。
+   *
+   * 只换采集这一层：音频上下文、混音节点、切段缓冲全部留着，所以时间轴不断、
+   * 已录的部分不受影响，正在说话的那一段也不会被打断成两段。
+   * 换不到新音源时把旧的接回去，宁可维持现状也不能让录音断掉。
+   */
+  async function switchSource(next: 'mic' | 'system' | 'mix'): Promise<boolean> {
+    if (!isRecording.value || !mixerNode) {
+      recordingSource.value = next
+      return false
+    }
+    if (next === recordingSource.value) return true
+    let fresh: MediaStream[]
+    try {
+      fresh = await createStreams(next)
+    } catch (err) {
+      ui.notify('error', '切换音源失败', err instanceof Error ? err.message : String(err))
+      return false
+    }
+    const previous = streams
+    detachStreams()
+    attachStreams(fresh)
+    recordingSource.value = next
+    void persist()
+    ui.notify('info', '已切换音源', SOURCE_LABEL[next])
+    // 旧流已经在 detachStreams 里停掉了；previous 只是留个引用方便排查
+    void previous
+    return true
   }
 
   function startTimer(): void {
@@ -623,8 +778,17 @@ export const useMeetingStore = defineStore('meeting', () => {
       proc.disconnect()
       proc = null
     }
+    sourceNodes.forEach((node) => {
+      try {
+        node.disconnect()
+      } catch {
+        // 已经断开的节点再断一次会抛
+      }
+    })
+    sourceNodes = []
     streams.forEach((stream) => stream.getTracks().forEach((track) => track.stop()))
     streams = []
+    mixerNode = null
     if (ctx) {
       void ctx.close()
       ctx = null
@@ -696,20 +860,18 @@ export const useMeetingStore = defineStore('meeting', () => {
     // 标点：只对纪要生效，普通字幕不加
     d.segments = punctuateCues(d.segments)
 
-    if (settings.speakerDiarization && d.audio) {
-      try {
-        const engine = window.xbaos?.engine
-        if (engine) {
-          const audio = joinPath(dir.value, d.audio)
-          const result = await engine.diarize({ taskId: `meeting-diarize-${id}`, audio })
-          if (result.ok && result.spans?.length) {
-            const assigned = assignSpeakers(d.segments, result.spans)
-            d.segments = assigned.segments
-            d.speakerTurns = result.spans
-          }
-        }
-      } catch (err) {
-        ui.notify('warning', '讲话人分离未完成', err instanceof Error ? err.message : String(err))
+    if (diarizeOn.value && d.audio) {
+      finalizeStep.value = '正在区分讲话人'
+      const diarized = await runDiarize(d, id)
+      finalizeStep.value = ''
+      if (diarized.ok) {
+        ui.notify(
+          'info',
+          `已区分 ${diarized.speakers} 位讲话人`,
+          '在段落的称呼上点一下可以改名',
+        )
+      } else {
+        ui.notify('warning', '讲话人区分未完成', diarized.message)
       }
     }
 
@@ -720,6 +882,68 @@ export const useMeetingStore = defineStore('meeting', () => {
     elapsed.value = d.durationSec
     duration.value = d.durationSec
     ui.notify('success', '纪要已保存', `${d.name} · ${paragraphs.value.length} 段`)
+  }
+
+  /**
+   * 对整段音频跑一次讲话人区分，并把用户改过的称呼按时间重叠迁到新编号上。
+   *
+   * 收尾与「重新区分」共用这一段，两者只差什么时候调用。
+   */
+  async function runDiarize(
+    d: MeetingDoc,
+    id: string,
+  ): Promise<{ ok: boolean; speakers: number; message?: string }> {
+    const engine = window.xbaos?.engine
+    if (!engine) return { ok: false, speakers: 0, message: '引擎没有就绪' }
+    if (!d.audio) return { ok: false, speakers: 0, message: '没有整段音频' }
+
+    const audio = joinPath(dir.value, d.audio)
+    const oldTurns = [...d.speakerTurns]
+    try {
+      const result = await engine.diarize({ taskId: `meeting-diarize-${id}`, audio })
+      if (!result.ok || !result.spans?.length) {
+        return { ok: false, speakers: 0, message: '这段音频里没有可分辨的人声' }
+      }
+      const assigned = assignSpeakers(d.segments, result.spans)
+      // 引擎编号不保证从 0 起也不保证连续，先压成 0..n-1 再落库
+      const normalized = normalizeSpeakerIndexes(assigned.segments, result.spans)
+      d.speakerTurns = normalized.turns
+      d.segments = normalized.segments
+      // 重新区分会重排编号，称呼得跟着走，否则用户改过的名字一次就白改
+      d.speakers = { mapping: migrateSpeakerMapping(d.speakers?.mapping ?? {}, oldTurns, normalized.turns) }
+      return { ok: true, speakers: assigned.speakers }
+    } catch (err) {
+      return { ok: false, speakers: 0, message: err instanceof Error ? err.message : String(err) }
+    }
+  }
+
+  /** 用户主动「重新区分」：整段重跑一次，编号与称呼都会重排 */
+  async function rediarize(): Promise<void> {
+    const d = doc.value
+    const id = activeId.value
+    if (!d || !id || !d.audio || phase.value !== 'idle') return
+    const ok = await confirmDestructive({
+      title: '重新区分讲话人？',
+      message: '会用整段音频重跑一次分析，段落按新的换人时刻重新切分。',
+      detail: '正文改过的段落不会丢，称呼会按时间重叠保留；批注按时间挂着，可能落到别的段落里。',
+      confirmLabel: '重新区分',
+    })
+    if (!ok) return
+
+    phase.value = 'finishing'
+    finalizeStep.value = '正在区分讲话人'
+    try {
+      const result = await runDiarize(d, id)
+      if (result.ok) {
+        await persist()
+        ui.notify('success', `已重新区分出 ${result.speakers} 位讲话人`)
+      } else {
+        ui.notify('warning', '讲话人区分未完成', result.message)
+      }
+    } finally {
+      finalizeStep.value = ''
+      phase.value = 'idle'
+    }
   }
 
   /** 崩溃恢复：补识别剩余分段，再走一遍收尾 */
@@ -894,17 +1118,20 @@ export const useMeetingStore = defineStore('meeting', () => {
     d.notes.push({ seq: nextSeq(), at, text: '', images: [{ file: rel, w, h }] })
   }
 
-  async function removeNote(seq: number): Promise<void> {
+  /** `silent` 用在「改空后自动删除」这条路上：内容已经空了，再问一遍没有意义 */
+  async function removeNote(seq: number, opts: { silent?: boolean } = {}): Promise<void> {
     const d = doc.value
     if (!d) return
     const note = d.notes.find((n) => n.seq === seq)
     if (!note) return
-    const ok = await confirmDestructive({
-      title: '删除这条批注？',
-      message: note.images.length ? `连同 ${note.images.length} 张图片一起删除，不进回收站。` : '删除后无法恢复。',
-      confirmLabel: '删除',
-    })
-    if (!ok) return
+    if (!opts.silent) {
+      const ok = await confirmDestructive({
+        title: '删除这条批注？',
+        message: note.images.length ? `连同 ${note.images.length} 张图片一起删除，不进回收站。` : '删除后无法恢复。',
+        confirmLabel: '删除',
+      })
+      if (!ok) return
+    }
     d.notes = d.notes.filter((n) => n.seq !== seq)
     await persist()
   }
@@ -920,7 +1147,8 @@ export const useMeetingStore = defineStore('meeting', () => {
   async function noteImageUrl(rel: string): Promise<string> {
     const api = bridge()
     const id = activeId.value
-    if (!api || !id) return ''
+    // 浏览器预览没有主进程，给一张内置长图占位：界面探针要靠它验卡片限高与查看器
+    if (!api || !id) return DEMO_IMAGE
     try {
       return await api.readAsset(id, rel)
     } catch {
@@ -1021,6 +1249,12 @@ export const useMeetingStore = defineStore('meeting', () => {
     filteredRows,
     root,
     defaultRoot,
+    diarizeOn,
+    language,
+    stats,
+    setDiarize,
+    setLanguage,
+    loadStats,
     loading,
     listQuery,
     refresh,
@@ -1034,6 +1268,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     doc,
     paragraphs,
     canEdit,
+    speakersSettled,
     recovery,
     open,
     back,
@@ -1047,12 +1282,15 @@ export const useMeetingStore = defineStore('meeting', () => {
     pending,
     level,
     recordingSource,
+    switchSource,
     isRecording,
     statusText,
+    finalizeStep,
     startRecording,
     pause,
     resume,
     stop,
+    rediarize,
     finishRecovery,
     discardRecovery,
     // 播放
@@ -1152,6 +1390,27 @@ async function toDocxImage(
 
 /* ------------------------------------------------------------------ 演示素材 */
 
+/**
+ * 演示态用的批注图片：一张 600×1400 的长图。
+ *
+ * 只有浏览器预览会用到（那里没有主进程，读不了项目目录里的图片）。
+ * 尺寸刻意取成长条 —— 界面探针要靠它验「卡片限高 + 内部滚动」这条规则。
+ */
+const DEMO_IMAGE = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="1400">' +
+    '<rect width="600" height="1400" fill="#2f2f2f"/>' +
+    '<g fill="#3d3d3d">' +
+    '<rect x="40" y="60" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="220" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="380" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="540" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="700" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="860" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="1020" width="520" height="120" rx="8"/>' +
+    '<rect x="40" y="1180" width="520" height="120" rx="8"/>' +
+    '</g></svg>',
+)}`
+
 function DEMO_ROWS(): MeetingSummary[] {
   return [
     {
@@ -1162,6 +1421,7 @@ function DEMO_ROWS(): MeetingSummary[] {
       durationSec: 2882,
       segments: 312,
       speakers: 4,
+      diarized: true,
       notes: 3,
       chunks: 0,
       state: 'closed',
@@ -1175,6 +1435,7 @@ function DEMO_ROWS(): MeetingSummary[] {
       durationSec: 1512,
       segments: 168,
       speakers: 3,
+      diarized: true,
       notes: 0,
       chunks: 0,
       state: 'closed',
@@ -1208,14 +1469,20 @@ function DEMO_DOC(): MeetingDoc {
     durationSec: 46.5,
     source: 'mix',
     state: 'closed',
-    audio: '',
+    // 演示态写一个占位路径：有音频才可能出现「重新区分讲话人」，按钮的显隐要能验到
+    audio: 'audio/full.wav',
     chunks: [],
     segments,
     speakerTurns: [],
     paragraph: { maxChars: DEFAULT_MAX_CHARS },
     notes: [
       { seq: 1, at: 6.4, text: '预算的数字和财务再核一遍，外包报价单独列。', images: [] },
-      { seq: 2, at: 21.8, text: '排期要出甘特图。', images: [] },
+      {
+        seq: 2,
+        at: 21.8,
+        text: '排期要出甘特图。',
+        images: [{ file: 'demo-note.svg', w: 600, h: 1400 }],
+      },
     ],
     summary: '预算收紧约两成，人力重新核算；排期把验收前移一周；上线先放核心功能，其余排到下个版本。',
     speakers: { mapping: { 0: '主持', 1: '张工', 2: '李工' } },

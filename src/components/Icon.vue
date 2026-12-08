@@ -236,6 +236,12 @@ withDefaults(
       <path d="M12 17.8V21M8.6 21h6.8" />
     </template>
 
+    <template v-else-if="name === 'pencil'">
+      <!-- 铅笔：笔身 + 笔尖，用来表示「修改这条内容」 -->
+      <path d="M4.2 19.8l1-3.9L15.4 5.7a1.6 1.6 0 0 1 2.3 0l1.6 1.6a1.6 1.6 0 0 1 0 2.3L9.1 19.8 5.2 20.8z" />
+      <path d="M14.2 6.9l2.9 2.9" />
+    </template>
+
     <template v-else-if="name === 'image'">
       <!-- 图片：相框 + 一轮小太阳 + 一道山脊 -->
       <rect x="3.5" y="4.5" width="17" height="15" rx="2" />

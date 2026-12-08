@@ -64,6 +64,8 @@ export interface MeetingSummary {
   durationSec: number
   segments: number
   speakers: number
+  /** 是否真的做过讲话人区分。false 时 `speakers` 恒为 1，界面不报人数 */
+  diarized: boolean
   notes: number
   chunks: number
   state: 'recording' | 'closed'

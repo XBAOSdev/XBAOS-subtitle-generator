@@ -266,6 +266,14 @@ contextBridge.exposeInMainWorld('xbaos', {
   meeting: {
     root: () => ipcRenderer.invoke('meeting:root'),
     setRoot: (dir) => ipcRenderer.invoke('meeting:setRoot', dir),
+    /** 纪要自己的「结束后区分讲话人」开关，与字幕页那个解耦，默认开 */
+    getDiarize: () => ipcRenderer.invoke('meeting:diarize'),
+    setDiarize: (on) => ipcRenderer.invoke('meeting:setDiarize', on),
+    /** 纪要的识别语言：zh / en / auto，默认 zh */
+    getLanguage: () => ipcRenderer.invoke('meeting:language'),
+    setLanguage: (language) => ipcRenderer.invoke('meeting:setLanguage', language),
+    /** 纪要根目录占用：{ bytes, files, rows } */
+    stats: () => ipcRenderer.invoke('meeting:stats'),
     openRoot: () => ipcRenderer.invoke('meeting:openRoot'),
     list: () => ipcRenderer.invoke('meeting:list'),
     create: (opts) => ipcRenderer.invoke('meeting:create', opts),

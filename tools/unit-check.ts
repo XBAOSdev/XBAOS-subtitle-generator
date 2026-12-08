@@ -36,6 +36,7 @@ import {
 import { countIssues, visibleIssues, widthUnits } from '../src/utils/validate'
 import { applyLineWrap, breakIntoLines } from '../src/utils/lineWrap'
 import { applyTermFix, collectFixTerms, createTermFixer } from '../src/utils/termFix'
+import { isLikelyHallucination } from '../src/utils/hallucination'
 import {
   assignSpeakers,
   clearSpeaker,
@@ -43,6 +44,8 @@ import {
   isUserSpeakerName,
   listSpeakers,
   mergeSpeakerInto,
+  migrateSpeakerMapping,
+  normalizeSpeakerIndexes,
   nextSpeakerIndex,
   pickSampleRange,
   planSpeakerMapping,
@@ -4894,6 +4897,71 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     kept.start === 1 && kept.end === 2 && kept.text === '原文' && kept.speaker === 0,
   )
 
+  /* ---- 重新区分之后，用户起过的称呼要跟着人走 */
+
+  const oldTurns = [span(0, 5, 0), span(5, 9, 1)]
+  const newTurns = [span(0, 3, 1), span(3, 9, 0)]
+  const migrated = migrateSpeakerMapping({ '0': '张工', '1': '李工' }, oldTurns, newTurns)
+  check(
+    '称呼按时间重叠迁到新编号',
+    migrated['1'] === '张工' && migrated['0'] === '李工',
+    `重排后应是 {1: 张工, 0: 李工}，实际 ${JSON.stringify(migrated)}`,
+  )
+  check(
+    '两个旧编号不会抢同一个新编号',
+    Object.keys(
+      migrateSpeakerMapping(
+        { '0': '甲', '1': '乙' },
+        [span(0, 2, 0), span(0, 2, 1)],
+        [span(0, 2, 0)],
+      ),
+    ).length === 1,
+    '重叠完全相同时只该有一个称呼落位，否则同一个编号会被写两次',
+  )
+  check(
+    '没有旧结果时原样返回',
+    JSON.stringify(migrateSpeakerMapping({ '0': '甲' }, [], [span(0, 2, 0)])) === JSON.stringify({ '0': '甲' }),
+    '第一次区分时没有旧 spans，不该把已有称呼清空',
+  )
+
+  /* ---- 非语音段的幻觉：没有语音可听时模型会自己编 */
+  check('括号标注整段丢掉', isLikelyHallucination('(音乐)', 'zh'))
+  check('方括号标注也丢', isLikelyHallucination('[Applause]', 'zh'))
+  check('括号后面跟标点也算', isLikelyHallucination('(字幕制作:贝尔)。', 'zh'))
+  check('只有标点的丢掉', isLikelyHallucination('。。。', 'zh'))
+  check('整段假名占多数丢掉（中文场景）', isLikelyHallucination('ご視聴ありがとうございました', 'zh'))
+  check('中文正常句子保留', !isLikelyHallucination('今天讨论三件事。', 'zh'))
+  check('中英混排保留', !isLikelyHallucination('我们用 AI 模型跑了一遍', 'zh'))
+  check(
+    '语言选自动时不按假名丢',
+    !isLikelyHallucination('ご視聴ありがとうございました', 'auto'),
+    '录日语会议时这一条会把正文删光',
+  )
+  check(
+    '句中的括号不影响正文',
+    !isLikelyHallucination('这个方案（含排期）要再看', 'zh'),
+    '只该丢「整段就是一对括号」的那种',
+  )
+
+  // 引擎编号不保证从 0 起：实测单人录音返回的是 1，直接拼会变成「讲话人 2」
+  const renorm = normalizeSpeakerIndexes(
+    [
+      { start: 0, end: 2, speaker: 1 },
+      { start: 2, end: 4, speaker: 3 },
+    ],
+    [span(0, 2, 1), span(2, 4, 3)],
+  )
+  check(
+    '编号压成 0 起且连续',
+    renorm.segments[0].speaker === 0 && renorm.segments[1].speaker === 1,
+    JSON.stringify(renorm.segments.map((s) => s.speaker)),
+  )
+  check(
+    '段落与 turns 的编号一起改',
+    renorm.turns[0].speaker === 0 && renorm.turns[1].speaker === 1,
+    JSON.stringify(renorm.turns.map((s) => s.speaker)),
+  )
+
   // 单人音频：整段只有一个编号，不该被拆成多人
   const single = assignSpeakers(
     [seg(0, 3, '甲'), seg(3, 6, '乙'), seg(6, 9, '丙')],
@@ -7429,6 +7497,43 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     '录音还没定稿就允许改字，重分段时会把改动拆散',
   )
   check(
+    '区分做完之前不对外报讲话人编号',
+    meetingStore.includes('const speakersSettled') &&
+      readText('src/components/note/NoteWorkbench.vue').includes('meeting.speakersSettled'),
+    '拿占位的 speaker 0 拼成「讲话人 1」，看起来像这场会只有一个人说话',
+  )
+  check(
+    '列表摘要区分「有没有做过区分」',
+    readText('electron/meeting.js').includes('diarized') &&
+      readText('src/components/note/NoteList.vue').includes('row.diarized'),
+    '没做过区分时 speakers 恒为 1，照它报人数等于说这场会只有一个人说话',
+  )
+  check(
+    '纪要有自己的讲话人开关，默认开',
+    meetingSrc.includes('settings.diarize !== false') &&
+      meetingStore.includes('diarizeOn') &&
+      !/if \(settings\.speakerDiarization && d\.audio\)/.test(meetingStore),
+    '复用字幕页那个默认关闭的开关，录完一场会才发现全场只有一个「讲话人 1」',
+  )
+  check(
+    '批注用笔图标进编辑，不只有双击',
+    readText('src/components/note/NoteWorkbench.vue').includes("name=\"pencil\""),
+    '双击是隐藏手势，卡片上得有一个看得见的入口',
+  )
+  check(
+    '纪要识别走自己那份语言设置',
+    meetingStore.includes('language: language.value') &&
+      !meetingStore.includes('language: settings.language'),
+    '跟着字幕页走，用户一改字幕语言纪要就跟着变；分段识别又让自动检测很不稳',
+  )
+  check(
+    '录音中可以换音源且不动处理管线',
+    meetingStore.includes('async function switchSource') &&
+      meetingStore.includes('mixerNode') &&
+      !/async function switchSource[\s\S]{0,400}createScriptProcessor/.test(meetingStore),
+    '换一次音源就重建上下文，时间轴会断、正在说的那句会被切成两段',
+  )
+  check(
     '收尾顺序：拼接 → 标点 → 分离',
     meetingStore.indexOf('api.mergeChunks') > 0 &&
       meetingStore.indexOf('punctuateCues(d.segments)') > meetingStore.indexOf('api.mergeChunks') &&
@@ -7444,10 +7549,10 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
   const sidebarSrc = readText('src/components/AppSidebar.vue')
   check('侧栏有实时纪要入口', sidebarSrc.includes("key: 'notes'"))
   check(
-    'beta 标签收起后仍显示',
-    /\.sidebar\.is-collapsed \.sidebar__beta/.test(sidebarSrc) &&
-      !/\.sidebar\.is-collapsed \.sidebar__beta \{[^}]*display: none/.test(sidebarSrc),
-    '收起侧栏就看不见「这是试验功能」了',
+    'beta 标签放在标签容器内（收起时跟着一起收）',
+    /<span class="sidebar__label">[\s\S]*?sidebar__beta/.test(sidebarSrc) &&
+      !/\.sidebar__beta \{[^}]*position: absolute/.test(sidebarSrc),
+    '标签必须跟着文字走：绝对定位到按钮上就压不住「底边与文字齐平」这条',
   )
   const workbenchSrc = readText('src/components/note/NoteWorkbench.vue')
   check(

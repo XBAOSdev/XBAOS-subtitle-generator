@@ -109,6 +109,78 @@ export function defaultSpeakerName(index: number): string {
 }
 
 /**
+ * 把引擎给的讲话人编号压成 0..n-1，按首次出现的先后排序。
+ *
+ * 引擎的编号不保证从 0 开始，也不保证连续（聚类丢了一个簇就会出现空号）。
+ * 直接拿它拼称呼会得到「讲话人 2」这种开场白 —— 单人录音尤其明显。
+ * 重排之后，第一个人一定是「讲话人 1」。
+ */
+export function normalizeSpeakerIndexes<T extends { speaker?: number }>(
+  segments: T[],
+  turns: DiarizationSpan[],
+): { segments: T[]; turns: DiarizationSpan[] } {
+  const order: number[] = []
+  for (const span of [...turns].sort((a, b) => a.start - b.start)) {
+    if (!order.includes(span.speaker)) order.push(span.speaker)
+  }
+  const map = new Map<number, number>()
+  order.forEach((from, i) => map.set(from, i))
+  const changed = order.some((from, i) => from !== i)
+  if (!changed) return { segments, turns }
+  return {
+    segments: segments.map((s) =>
+      s.speaker === undefined ? s : { ...s, speaker: map.get(s.speaker) ?? s.speaker },
+    ),
+    turns: turns.map((t) => ({ ...t, speaker: map.get(t.speaker) ?? t.speaker })),
+  }
+}
+
+/**
+ * 重新区分之后，把用户改过的称呼搬到新编号上。
+ *
+ * 每次重跑分离都会重新编号：上一轮的第 1 位，这一轮可能排到第 2 位。照编号
+ * 硬套等于每次重跑都把用户起的名字打乱，所以按**时间重叠**做一次配对：
+ * 「旧第 1 位」和「新第 2 位」在同一批时刻上说话，就认为他们是同一个人，
+ * 把称呼搬过去。
+ *
+ * 一对一配对，按重叠时长从大到小认领 —— 一个旧编号只能占一个新编号，
+ * 反之亦然，避免两个旧编号抢同一个新编号时把名字写重。
+ */
+export function migrateSpeakerMapping(
+  mapping: Record<string, string>,
+  oldTurns: DiarizationSpan[],
+  newTurns: DiarizationSpan[],
+): Record<string, string> {
+  const source = mapping ?? {}
+  if (!Object.keys(source).length || !oldTurns.length || !newTurns.length) {
+    return { ...source }
+  }
+
+  const pairs: { from: string; to: number; overlap: number }[] = []
+  for (const old of oldTurns) {
+    const from = Number(old.speaker)
+    if (!Number.isFinite(from) || !source[String(from)]) continue
+    for (const next of newTurns) {
+      const overlap = Math.min(old.end, next.end) - Math.max(old.start, next.start)
+      if (overlap <= 0) continue
+      pairs.push({ from: String(from), to: next.speaker, overlap })
+    }
+  }
+  pairs.sort((a, b) => b.overlap - a.overlap)
+
+  const usedFrom = new Set<string>()
+  const takenTo = new Set<number>()
+  const moved: Record<string, string> = {}
+  for (const pair of pairs) {
+    if (usedFrom.has(pair.from) || takenTo.has(pair.to)) continue
+    usedFrom.add(pair.from)
+    takenTo.add(pair.to)
+    moved[String(pair.to)] = source[pair.from]
+  }
+  return moved
+}
+
+/**
  * 这个称呼是不是**用户自己起的**（能不能拿来做跨文件推断的证据）。
  *
  * 只有用户起的名字才算证据：「讲话人 1」是系统给的，A 文件的「讲话人 1」

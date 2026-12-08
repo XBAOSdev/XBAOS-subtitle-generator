@@ -100,14 +100,16 @@ async function onUpdateClick(): Promise<void> {
           @click="go(item)"
         >
           <Icon :name="item.icon" :size="16" />
-          <span class="sidebar__label">{{ item.label }}</span>
+          <span class="sidebar__label">
+            <span class="sidebar__label-text">{{ item.label }}</span>
+            <!--
+              beta 标签跟在文字右下角，底边与文字底边齐平。
+              放进标签容器里而不是绝对定位在按钮上：侧栏收起时这一整块
+              max-width 归零并淡出，标签跟着一起收掉，不用另写一套折叠样式。
+            -->
+            <span v-if="item.beta" class="sidebar__beta">beta</span>
+          </span>
           <span v-if="item.badge" class="sidebar__badge">{{ item.badge }}</span>
-          <!--
-            beta 标签绝对定位在按钮右下角：展开时压在文字基线右下，
-            收起时也留在图标旁边。不做悬停才出现 —— 它要说明的是
-            「这一栏是试验功能」，藏起来就起不到提示作用。
-          -->
-          <span v-if="item.beta" class="sidebar__beta">beta</span>
         </button>
       </li>
     </ul>
@@ -213,12 +215,21 @@ async function onUpdateClick(): Promise<void> {
   min-width: 0;
   /* 收起时靠 max-width 归零收掉（width 从 auto 到 0 不可过渡），同时淡出 */
   max-width: 200px;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   transition:
     max-width var(--dur-base) var(--ease-out),
     opacity var(--dur-fast) var(--ease-out);
+}
+
+/* 文字自己负责超长省略：标签容器改成 flex 之后，省略号必须落在这里 */
+.sidebar__label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar__badge {
@@ -270,14 +281,15 @@ async function onUpdateClick(): Promise<void> {
 /*
  * beta 小标签。
  *
- * 位置固定在按钮右下角：展开时在文字下方右侧，收起时落在图标下沿之外，
- * 两种状态都看得见。字号压到 8px，是因为它只承担一个「这是试验功能」的
- * 提示，不该和导航标签争视觉重量。
+ * 跟在「实时纪要」四个字的右下角，底边与文字底边齐平（`align-items: flex-end`
+ * 对齐的是行盒底，中文形心比行盒底略高，所以再往下压 1px 才是视觉上的齐平）。
+ * 字号压到 8px：它只承担一个「这是试验功能」的提示，不该和导航标签争视觉重量。
+ *
+ * 只展开时可见 —— 它就在标签容器内部，收起时容器 max-width 归零、整体淡出。
  */
 .sidebar__beta {
-  position: absolute;
-  right: 7px;
-  bottom: 2px;
+  flex: none;
+  margin-bottom: 1px;
   padding: 0 3px;
   border-radius: 3px;
   background: var(--color-accent-subtle);
@@ -286,27 +298,6 @@ async function onUpdateClick(): Promise<void> {
   line-height: 12px;
   letter-spacing: 0.02em;
   pointer-events: none;
-}
-
-/* 展开时给标签留出位置，长名字也压不到 beta 上 */
-.sidebar__item:has(.sidebar__beta) .sidebar__label {
-  padding-right: 22px;
-}
-
-.sidebar.is-collapsed .sidebar__beta {
-  right: 3px;
-  bottom: 2px;
-  padding: 0 2px;
-  font-size: 7px;
-  line-height: 10px;
-}
-
-/*
- * 折叠后这一项要多让出底部空间：图标是按内容盒居中的，
- * 不给下边距的话 beta 会正好压在图标下沿上（实测重叠 2px）。
- */
-.sidebar.is-collapsed .sidebar__item:has(.sidebar__beta) {
-  padding-bottom: 9px;
 }
 
 /* 底栏与上面的导航列表之间不画分割线：两者本来就在同一块面板里，

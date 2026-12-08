@@ -12,6 +12,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMeetingStore } from '@/stores/meeting'
 import Icon from '@/components/Icon.vue'
+import ImageViewer from '@/components/note/ImageViewer.vue'
 import type { Paragraph } from '@/utils/paragraphs'
 import type { MeetingNote } from '@/types/meeting'
 
@@ -32,6 +33,17 @@ const imageInput = ref<HTMLInputElement | null>(null)
 const imageTarget = ref(0)
 
 const imageUrls = ref<Record<string, string>>({})
+
+/** 正在全屏看的批注图片；空串表示没开 */
+const viewerSrc = ref('')
+
+function openViewer(url: string | undefined): void {
+  if (url) viewerSrc.value = url
+}
+
+function closeViewer(): void {
+  viewerSrc.value = ''
+}
 
 const paragraphs = computed(() => meeting.paragraphs)
 const notesOf = (key: string): MeetingNote[] => meeting.notesByParagraph.get(key) ?? []
@@ -129,6 +141,28 @@ function commitSpeaker(): void {
 
 /* ---------------------------------------------------------------- 批注 */
 
+/** 批注正文的逐字编辑：双击进编辑，失焦或 Ctrl+Enter 提交，Esc 放弃 */
+const noteEditSeq = ref<number | null>(null)
+const noteEditText = ref('')
+
+function startNoteEdit(note: MeetingNote): void {
+  noteEditSeq.value = note.seq
+  noteEditText.value = note.text
+}
+
+function commitNoteEdit(note: MeetingNote): void {
+  if (noteEditSeq.value !== note.seq) return
+  const text = noteEditText.value
+  noteEditSeq.value = null
+  if (text === note.text) return
+  // 改空且没有图片：这条批注什么都不剩了，删掉而不是留一张空卡片
+  if (!text.trim() && !note.images.length) {
+    void meeting.removeNote(note.seq, { silent: true })
+    return
+  }
+  meeting.updateNoteText(note.seq, text)
+}
+
 /** 录音中锚当前播放头（正在说的这句），历史态锚段首 */
 function anchorOf(p: Paragraph): number {
   return meeting.isRecording ? meeting.elapsed : p.start
@@ -225,6 +259,16 @@ onBeforeUnmount(() => {
         {{ meeting.statusText }}
       </span>
       <button
+        v-if="!meeting.isRecording && meeting.phase === 'idle' && meeting.doc?.audio && paragraphs.length"
+        class="btn work__export"
+        type="button"
+        title="用整段音频重跑一次分析（会弹窗确认）"
+        @click="meeting.rediarize()"
+      >
+        <Icon name="user" :size="13" />
+        重新区分
+      </button>
+      <button
         v-if="!meeting.isRecording && meeting.phase === 'idle'"
         class="btn work__export"
         type="button"
@@ -275,7 +319,7 @@ onBeforeUnmount(() => {
               @blur="commitSpeaker"
             />
             <button
-              v-else
+              v-else-if="meeting.speakersSettled"
               class="mrow__speaker"
               type="button"
               :title="'改名（当前：' + meeting.speakerName(p.speaker) + '）'"
@@ -283,6 +327,13 @@ onBeforeUnmount(() => {
             >
               {{ meeting.speakerName(p.speaker) }}
             </button>
+            <!--
+              区分是结束时一次做完的。在那之前每条段落的 speaker 都还是 0，
+              照它显示「讲话人 1」等于告诉用户「这场会只有一个人说话」。
+            -->
+            <span v-else class="mrow__speaker is-pending" title="讲话人在录音结束后统一区分">
+              等待区分讲话人
+            </span>
             <span v-if="p.edited" class="mrow__edited">已改</span>
 
             <span class="mrow__tools">
@@ -326,19 +377,67 @@ onBeforeUnmount(() => {
           <article v-for="note in notesOf(p.key)" :key="note.seq" class="notecard">
             <div class="notecard__head">
               <span class="notecard__time">{{ clock(note.at) }}</span>
-              <button class="notecard__del" type="button" title="删除这条批注" @click="removeNote(note.seq)">
-                <Icon name="trash" :size="12" />
-              </button>
+              <span class="notecard__acts">
+                <button
+                  v-if="note.text"
+                  class="notecard__icon"
+                  type="button"
+                  title="修改这条批注"
+                  @click.stop="startNoteEdit(note)"
+                >
+                  <Icon name="pencil" :size="12" />
+                </button>
+                <button
+                  class="notecard__icon is-danger"
+                  type="button"
+                  title="删除这条批注"
+                  @click="removeNote(note.seq)"
+                >
+                  <Icon name="trash" :size="12" />
+                </button>
+              </span>
             </div>
-            <p v-if="note.text" class="notecard__text">{{ note.text }}</p>
-            <div v-if="note.images.length" class="notecard__images">
-              <img
-                v-for="img in note.images"
-                :key="img.file"
-                :src="imageUrls[img.file]"
-                :alt="'批注图片'"
-                loading="lazy"
+            <div class="notecard__scroll">
+              <p
+                v-if="note.text && noteEditSeq !== note.seq"
+                class="notecard__text"
+                title="双击修改"
+                @dblclick.stop="startNoteEdit(note)"
+              >
+                {{ note.text }}
+              </p>
+              <textarea
+                v-if="noteEditSeq === note.seq"
+                v-model="noteEditText"
+                class="notecard__editor"
+                rows="2"
+                @click.stop
+                @keydown.esc.prevent="noteEditSeq = null"
+                @keydown.ctrl.enter.prevent="commitNoteEdit(note)"
+                @blur="commitNoteEdit(note)"
               />
+              <!--
+                按钮与失焦两套保存都留着：多数人习惯点别处就走，但也有人要一个
+                明确的动作。按钮上挂 mousedown.prevent 是为了挡住 blur ——
+                不挡的话点「取消」会先触发一次失焦保存，取消等于没取消。
+              -->
+              <div v-if="noteEditSeq === note.seq" class="notecard__edit-actions">
+                <button type="button" class="is-primary" @mousedown.prevent @click="commitNoteEdit(note)">
+                  保存
+                </button>
+                <button type="button" @mousedown.prevent @click="noteEditSeq = null">取消</button>
+              </div>
+              <div v-if="note.images.length" class="notecard__images">
+                <img
+                  v-for="img in note.images"
+                  :key="img.file"
+                  :src="imageUrls[img.file]"
+                  :alt="'批注图片'"
+                  :title="'点开查看大图'"
+                  loading="lazy"
+                  @click.stop="openViewer(imageUrls[img.file])"
+                />
+              </div>
             </div>
           </article>
 
@@ -369,6 +468,24 @@ onBeforeUnmount(() => {
 
     <footer class="work__foot">
       <template v-if="meeting.isRecording || meeting.phase === 'finishing'">
+        <!-- 录音中也能换音源：会议里临时切到系统声音（放一段录音）是常事 -->
+        <span v-if="meeting.phase !== 'finishing'" class="work__srcs">
+          <button
+            v-for="item in [
+              { key: 'mic', icon: 'mic', label: '麦克风' },
+              { key: 'system', icon: 'monitor', label: '系统声音' },
+              { key: 'mix', icon: 'layers', label: '麦克风与系统声音' },
+            ]"
+            :key="item.key"
+            class="work__src"
+            :class="{ 'is-on': meeting.recordingSource === item.key }"
+            type="button"
+            :title="'切到' + item.label"
+            @click="meeting.switchSource(item.key as 'mic' | 'system' | 'mix')"
+          >
+            <Icon :name="item.icon" :size="13" />
+          </button>
+        </span>
         <span class="rec">
           <span class="rec__dot" :class="{ 'is-paused': meeting.phase === 'paused' }" />
           {{ clock(meeting.elapsed) }}
@@ -435,6 +552,8 @@ onBeforeUnmount(() => {
       multiple
       @change="onImagePicked"
     />
+
+    <ImageViewer v-if="viewerSrc" :src="viewerSrc" @close="closeViewer" />
   </div>
 </template>
 
@@ -453,7 +572,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--space-3);
   height: 42px;
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-6);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -506,7 +625,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 8px var(--space-5);
+  padding: 8px var(--space-6);
   background: var(--color-warning-subtle);
   color: var(--color-warning-text);
   font-size: 11px;
@@ -606,6 +725,19 @@ onBeforeUnmount(() => {
   color: var(--color-text-primary);
 }
 
+/* 还没做区分的占位：不可点、不抢眼，但要让用户知道「这里之后会有人名」 */
+.mrow__speaker.is-pending {
+  color: var(--color-text-tertiary);
+  font-weight: var(--weight-regular);
+  font-style: normal;
+  cursor: default;
+}
+
+.mrow__speaker.is-pending:hover {
+  background: transparent;
+  color: var(--color-text-tertiary);
+}
+
 .mrow__speaker-edit {
   width: 90px;
   font-size: 11px;
@@ -699,7 +831,16 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-md);
 }
 
+/*
+ * 批注卡片。
+ *
+ * 限高 + 内部滚动：一张长截图能把卡片撑到几百像素高，同一条段落里的正文
+ * 被挤到看不见。超过这个高度就在卡片里滚，不再往下长。
+ */
 .notecard {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   background: var(--color-bg-surface);
@@ -708,9 +849,11 @@ onBeforeUnmount(() => {
 }
 
 .notecard__head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-2);
   margin-bottom: 2px;
 }
 
@@ -720,23 +863,47 @@ onBeforeUnmount(() => {
   color: var(--color-text-tertiary);
 }
 
-.notecard__del {
+/* 时间在左，操作在右。两个按钮常显而不是悬停才露出：批注没有选中态，
+   藏起来用户就不知道这条能改 */
+.notecard__acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.notecard__icon {
   width: 18px;
   height: 18px;
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
   color: var(--color-text-tertiary);
-  opacity: 0;
+  opacity: 0.7;
+  transition: opacity var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
 }
 
-.notecard:hover .notecard__del {
+.notecard:hover .notecard__icon {
   opacity: 1;
 }
 
-.notecard__del:hover {
-  color: var(--color-danger-text);
+.notecard__icon:hover {
+  color: var(--color-text-primary);
   background: var(--color-bg-hover);
+}
+
+.notecard__icon.is-danger:hover {
+  color: var(--color-danger-text);
+}
+
+/* 内容区自己滚，卡片高度封顶 */
+.notecard__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
 }
 
 .notecard__text {
@@ -746,13 +913,55 @@ onBeforeUnmount(() => {
   color: var(--color-text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+  cursor: text;
+}
+
+/* 批注正文的编辑态：与正文同字号同底色，只补一圈强调边，不做成输入框的样子 */
+.notecard__editor {
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 6px;
+  font-size: 11px;
+  line-height: 1.7;
+  font-family: inherit;
+  color: var(--color-text-primary);
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+  outline: none;
+}
+
+/* 编辑态的操作行：与「记一句」那条输入框同一套按钮尺寸 */
+.notecard__edit-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.notecard__edit-actions button {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+}
+
+.notecard__edit-actions button:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.notecard__edit-actions button.is-primary {
+  border-color: var(--color-accent-border);
+  color: var(--color-accent-text);
 }
 
 .notecard__images {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-top: var(--space-2);
 }
 
 .notecard__images img {
@@ -760,6 +969,7 @@ onBeforeUnmount(() => {
   height: auto;
   border-radius: var(--radius-sm);
   display: block;
+  cursor: zoom-in;
 }
 
 .composer {
@@ -822,7 +1032,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--space-3);
   height: 44px;
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-6);
   border-top: 1px solid var(--color-border);
   background: var(--color-bg-surface);
 }
@@ -834,6 +1044,37 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-primary);
+}
+
+/* 录音中的音源切换：三个纯图标小按钮，选中态与设置区那组同一条规矩 */
+.work__srcs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: var(--space-2);
+  margin-right: var(--space-1);
+  border-right: 1px solid var(--color-border);
+}
+
+.work__src {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.work__src:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.work__src.is-on {
+  background: var(--color-bg-raised);
+  color: var(--color-accent-text);
+  box-shadow: inset 0 0 0 1px var(--color-accent-border);
 }
 
 .rec__dot {

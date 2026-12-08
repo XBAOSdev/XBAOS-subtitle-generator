@@ -60,6 +60,89 @@ export async function getRoot() {
   return { root: currentRoot(), defaultRoot: defaultRoot() }
 }
 
+/**
+ * 纪要自己的「结束后区分讲话人」开关。
+ *
+ * 不复用字幕页那个开关是有原因的：字幕大多是单人视频，关掉能省几分钟；
+ * 会议纪要几乎一定要区分，跟着那个默认关闭的开关走，用户录完一场会才发现
+ * 全场只有一个「讲话人 1」。所以这里单独存一份，默认打开。
+ */
+export async function getDiarize() {
+  const settings = readSettings()
+  return { diarize: settings.diarize !== false }
+}
+
+export async function setDiarize(on) {
+  const settings = readSettings()
+  settings.diarize = Boolean(on)
+  await writeSettings(settings)
+  return { diarize: settings.diarize }
+}
+
+const LANGUAGES = new Set(['zh', 'en', 'auto'])
+
+/**
+ * 纪要的识别语言，默认中文。
+ *
+ * 不复用字幕页那个：会议几乎都是单一语言，而分段识别让语言检测变得不可靠 ——
+ * 一段几秒钟的音频里只有百来个字，模型很容易把中文听成日语。锁死一种语言
+ * 比让每段各自猜一遍稳得多。
+ */
+export async function getLanguage() {
+  const settings = readSettings()
+  const value = typeof settings.language === 'string' ? settings.language : ''
+  return { language: LANGUAGES.has(value) ? value : 'zh' }
+}
+
+export async function setLanguage(language) {
+  const settings = readSettings()
+  const next = LANGUAGES.has(String(language)) ? String(language) : 'zh'
+  settings.language = next
+  await writeSettings(settings)
+  return { language: next }
+}
+
+/** 递归统计一个目录的体积。列表页要显示「纪要一共占了多少」 */
+async function sizeOf(dir) {
+  let bytes = 0
+  let files = 0
+  const stack = [dir]
+  while (stack.length) {
+    const cur = stack.pop()
+    let entries
+    try {
+      entries = await fs.readdir(cur, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const full = path.join(cur, entry.name)
+      if (entry.isDirectory()) {
+        stack.push(full)
+        continue
+      }
+      if (!entry.isFile()) continue
+      try {
+        bytes += (await fs.stat(full)).size
+        files += 1
+      } catch {
+        // 统计不是关键路径，单个文件读不到就跳过
+      }
+    }
+  }
+  return { bytes, files }
+}
+
+/** 纪要根目录占用的存储 */
+export async function notesStats() {
+  const root = currentRoot()
+  await fs.mkdir(root, { recursive: true })
+  const { bytes, files } = await sizeOf(root)
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => [])
+  const rows = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).length
+  return { bytes, files, rows }
+}
+
 export async function setRoot(dir) {
   const next = typeof dir === 'string' ? dir.trim() : ''
   const settings = readSettings()
@@ -145,6 +228,7 @@ function summaryOf(dir, id) {
   const doc = readDocFile(dir)
   const notes = Array.isArray(doc.notes) ? doc.notes : []
   const segments = Array.isArray(doc.segments) ? doc.segments : []
+  const turns = Array.isArray(doc.speakerTurns) ? doc.speakerTurns : []
   const speakers = new Set(segments.map((s) => Number(s.speaker) || 0))
   const chunks = Array.isArray(doc.chunks) ? doc.chunks : []
   return {
@@ -155,6 +239,14 @@ function summaryOf(dir, id) {
     durationSec: Number(doc.durationSec) || 0,
     segments: segments.length,
     speakers: speakers.size,
+    /**
+     * 有没有真正做过讲话人区分。
+     *
+     * 没做过区分时每条段落的 `speaker` 都是 0，`speakers` 会算出 1 ——
+     * 界面上照这个写「1 位讲话人」等于告诉用户「这场会只有一个人说话」，
+     * 比不写更糟。所以单独回一个标志，由界面决定要不要报人数。
+     */
+    diarized: turns.length > 0,
     notes: notes.length,
     chunks: chunks.length,
     state: doc.state === 'recording' ? 'recording' : 'closed',

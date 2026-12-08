@@ -1717,12 +1717,14 @@ const scenarios = {
    */
   async 'meeting-ipc'({ cdp }) {
     /*
-     * 每次用一个新目录。
-     * 这个会话的运行时会给删除操作套一层「先进回收站、失败就拒绝」的保护，
-     * `rmSync` 会因为回收站不可用直接抛错 —— 所以不预先清理旧目录，
-     * 靠唯一名字避让重名。`.workbuddy/tmp` 不进版本库。
+     * 每次用一个新目录，放在系统临时区。
+     *
+     * 两份考虑：一是这个会话的运行时会给删除操作套一层「先进回收站、失败就拒绝」
+     * 的保护，预先清理旧目录会直接抛错，所以靠唯一名字避让重名；二是仓库内的
+     * `.workbuddy/tmp` 有东西在看着（新建目录后立刻 rename 会 EPERM），
+     * 换到系统临时区和 `--user-data-dir` 待在一起就没有这个问题。
      */
-    const root = path.join(repoRoot, '.workbuddy', 'tmp', `meeting-probe-${Date.now()}`)
+    const root = path.join(os.tmpdir(), `xbaos-meeting-${Date.now()}`)
 
     const wav = makeToneWav(1.2, 220, 16000)
     const wavB64 = wav.toString('base64')
@@ -1747,6 +1749,13 @@ const scenarios = {
       out.createdId = created.id
       out.dirUnderRoot = created.dir.startsWith(ROOT)
 
+      // 讲话人开关：独立一份、默认开、能来回切
+      const flags = await api.getDiarize()
+      out.diarizeDefault = flags.diarize
+      const turnedOff = await api.setDiarize(false)
+      const turnedOn = await api.setDiarize(true)
+      out.diarizeToggle = turnedOff.diarize === false && turnedOn.diarize === true
+
       const a = await api.saveChunk(created.id, 1, bytes(WAV))
       const b = await api.saveChunk(created.id, 2, bytes(WAV))
       out.chunkFiles = [a.rel, b.rel]
@@ -1770,14 +1779,8 @@ const scenarios = {
 
       const listed = await api.list()
       out.row = listed.rows.find((r) => r.id === created.id) || null
-
-      // 拼整段：成功后才删分段，所以再拼一次必须报错
-      const merged = await api.mergeChunks(created.id, [a.rel, b.rel])
-      out.merged = merged
-      out.remergeBlocked = await api
-        .mergeChunks(created.id, [a.rel, b.rel])
-        .then(() => false)
-        .catch(() => true)
+      // 这份文档没写过 speakerTurns，摘要必须自报「没做过区分」
+      out.diarized = out.row ? out.row.diarized : null
 
       const asset = await api.saveAsset(created.id, bytes(PNG), 'png')
       const url = await api.readAsset(created.id, asset.rel)
@@ -1806,6 +1809,22 @@ const scenarios = {
       out.renamedId = renamed.id
       const afterRename = await api.list()
       out.renamedVisible = afterRename.rows.some((r) => r.id === renamed.id)
+      // 占用统计要能反映这个目录（project.xbsgp + audio/full.wav + 一张图）
+      out.stats = await api.stats()
+
+      /*
+       * 拼接放在改名之后。
+       *
+       * 它会先写出整段、再删掉分段；而这个会话的运行时把删除换成了
+       * 「先进回收站」的实现，刚被移走的文件短时间内还挂在目录上 ——
+       * 紧接着 rename 整个目录就会 EPERM。先改名再拼接，这个时序就不存在了。
+       */
+      const merged = await api.mergeChunks(renamed.id, [a.rel, b.rel])
+      out.merged = merged
+      out.remergeBlocked = await api
+        .mergeChunks(renamed.id, [a.rel, b.rel])
+        .then(() => false)
+        .catch(() => true)
 
       // 删除留给下一段：它走系统回收站，无头会话里可能卡住，
       // 隔开才不会把前面已经跑通的断言一起拖成一次超时
@@ -1850,6 +1869,13 @@ const scenarios = {
     check('preload 注入 meeting 桥', res.hasApi === true)
     check('自定义根目录生效', res.root === root, `${res.root}`)
     check('新建的纪要落在根目录下', res.dirUnderRoot === true, String(res.createdId))
+    check('讲话人开关默认打开', res.diarizeDefault === true, String(res.diarizeDefault))
+    check('讲话人开关能来回切', res.diarizeToggle === true)
+    check(
+      '占用统计能算出目录体积',
+      (res.stats?.bytes ?? 0) > 1000 && (res.stats?.files ?? 0) >= 3,
+      JSON.stringify(res.stats),
+    )
     check(
       '分段写成 chunk-0001.wav / 0002',
       res.chunkFiles?.[0] === 'audio/chunk-0001.wav' && res.chunkFiles?.[1] === 'audio/chunk-0002.wav',
@@ -1866,6 +1892,7 @@ const scenarios = {
       res.row?.durationSec === 2.4 && res.row?.speakers === 2,
       JSON.stringify(res.row),
     )
+    check('没做过区分时摘要自报未区分', res.diarized === false, String(res.diarized))
     check('拼整段得到 2.4 秒', Math.abs((res.merged?.seconds ?? 0) - 2.4) < 0.2, JSON.stringify(res.merged))
     check('拼完分段即被清掉（再拼会报错）', res.remergeBlocked === true)
     check('批注图片能读回 data URL', res.assetOk === true, String(res.assetUrl))

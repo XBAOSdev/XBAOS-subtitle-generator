@@ -8399,21 +8399,33 @@ const scenarios = {
       const btn = [...document.querySelectorAll('.sidebar__item')].find((b) => b.textContent.includes('实时纪要'))
       if (!btn) return { found: false }
       const beta = btn.querySelector('.sidebar__beta')
+      const label = btn.querySelector('.sidebar__label-text')
       const icon = btn.querySelector('svg')
-      const b = btn.getBoundingClientRect()
-      const br = beta?.getBoundingClientRect()
-      const ir = icon?.getBoundingClientRect()
+      if (!beta || !label) return { found: true, beta: beta?.textContent ?? '', missing: true }
+      const br = beta.getBoundingClientRect()
+      // Range 量的是文字墨迹盒（不含行距），这才是「文字底部」
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      const tr = range.getBoundingClientRect()
+      const ir = icon ? icon.getBoundingClientRect() : null
+      // 两个矩形真的相交才算压住：只在垂直方向上同行是正常的
+      const intersects = ir
+        ? !(br.right <= ir.left || br.left >= ir.right || br.bottom <= ir.top || br.top >= ir.bottom)
+        : null
       return {
         found: true,
-        beta: beta?.textContent ?? '',
-        bottomRight: br ? br.right > (b.left + b.width) / 2 && br.bottom > (b.top + b.height) / 2 : false,
+        beta: beta.textContent,
+        rightOfText: br.left >= tr.right - 1,
+        bottomGap: Math.round((br.bottom - tr.bottom) * 10) / 10,
+        overlap: intersects,
         active: btn.classList.contains('is-active'),
-        overlap: br && ir ? !(br.top >= ir.bottom - 0.5 || br.bottom <= ir.top + 0.5) : null,
       }
     })()`)
     check('侧栏有实时纪要入口', nav.found === true)
     check('入口带 beta 标签', nav.beta === 'beta', nav.beta ?? '')
-    check('beta 打在按钮右下角', nav.bottomRight === true)
+    check('beta 跟在文字右侧', nav.rightOfText === true)
+    check('beta 底边与文字底部齐平', Math.abs(nav.bottomGap ?? 99) <= 2, `相差 ${nav.bottomGap}px`)
+    check('beta 不压住图标', nav.overlap === false, JSON.stringify(nav.overlap))
     check('当前停在实时纪要', nav.active === true)
 
     const rows = await cdp.evaluate(`document.querySelectorAll('.noterow').length`)
@@ -8429,30 +8441,100 @@ const scenarios = {
       meta.meta,
     )
 
-    // 收起侧栏：beta 仍要显示，且不能压住图标
+    // 收起侧栏：beta 跟着一起收掉（它就在标签容器里面）
     await cdp.evaluate(`document.querySelector('.sidebar__collapse')?.click()`)
     await sleep(450)
     const collapsed = await cdp.evaluate(`(() => {
       const side = document.querySelector('.sidebar')
       const beta = document.querySelector('.sidebar__beta')
-      const icon = document.querySelector('.sidebar__item.is-active svg')
-      if (!beta) return null
-      const cs = getComputedStyle(beta)
-      const br = beta.getBoundingClientRect()
-      const ir = icon?.getBoundingClientRect()
-      const sr = side.getBoundingClientRect()
+      const label = document.querySelector('.sidebar__label')
       return {
         collapsed: side.classList.contains('is-collapsed'),
-        visible: cs.opacity !== '0' && cs.display !== 'none' && br.width > 0,
-        inside: br.right <= sr.right + 1 && br.left >= sr.left - 1,
-        overlap: ir ? !(br.top >= ir.bottom - 0.5 || br.bottom <= ir.top + 0.5) : null,
+        // 标签自己不带 opacity，跟着父级淡出；这里问浏览器「它到底还看不看得见」
+        betaVisible: beta ? beta.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : null,
+        labelWidth: label ? Math.round(label.getBoundingClientRect().width) : -1,
+        labelOpacity: label ? getComputedStyle(label).opacity : '1',
       }
     })()`)
-    check('收起侧栏后 beta 仍显示', collapsed?.visible === true, JSON.stringify(collapsed))
-    check('收起后 beta 仍在栏内', collapsed?.inside === true)
-    check('收起后 beta 不压住图标', collapsed?.overlap === false, JSON.stringify(collapsed))
+    check(
+      '收起侧栏后 beta 一起收起',
+      collapsed?.collapsed === true && collapsed.betaVisible === false,
+      JSON.stringify(collapsed),
+    )
+    check(
+      '收起后标签容器宽度归零（没有残留占位）',
+      collapsed?.labelWidth === 0 && Number(collapsed?.labelOpacity) === 0,
+      JSON.stringify(collapsed),
+    )
     await cdp.evaluate(`document.querySelector('.sidebar__collapse')?.click()`)
     await sleep(300)
+
+    // 两栏都是卡片，且离页面边缘有留白（此前 padding 写了个不存在的变量，整页贴边）
+    const layout = await cdp.evaluate(`(() => {
+      const view = document.querySelector('.view')
+      const cols = [...document.querySelectorAll('.view__body-inner > .col')]
+      const vr = view ? view.getBoundingClientRect() : null
+      const rects = cols.map((c) => {
+        const r = c.getBoundingClientRect()
+        const s = getComputedStyle(c)
+        return {
+          left: Math.round(r.left),
+          right: Math.round(r.right),
+          radius: s.borderTopLeftRadius,
+          border: s.borderTopWidth,
+        }
+      })
+      return {
+        cols: cols.length,
+        inner: !!document.querySelector('.view__body-inner'),
+        viewLeft: Math.round(vr?.left ?? 0),
+        viewRight: Math.round(vr?.right ?? 0),
+        rects,
+      }
+    })()`)
+    check('列表页是两张卡片', layout.cols === 2 && layout.inner === true, `${layout.cols} 张`)
+    check(
+      '卡片有圆角与边框',
+      layout.rects.every((r) => r.radius !== '0px' && r.border !== '0px'),
+      JSON.stringify(layout.rects),
+    )
+    check(
+      '左卡片离页面左边缘有留白',
+      layout.rects[0] && layout.rects[0].left - layout.viewLeft >= 16,
+      `${(layout.rects[0]?.left ?? 0) - layout.viewLeft}px`,
+    )
+    check(
+      '右卡片离页面右边缘有留白',
+      layout.rects[1] && layout.viewRight - layout.rects[1].right >= 16,
+      `${layout.viewRight - (layout.rects[1]?.right ?? 0)}px`,
+    )
+    // 设置卡片：保存位置与开关都要与设置页同一套
+    const side = await cdp.evaluate(`(() => {
+      const buttons = [...document.querySelectorAll('.notelist__actions button')].map((b) => b.textContent.trim())
+      const sw = document.querySelector('.notelist__settings .switch')
+      const legacy = document.querySelector('.notelist__settings .toggle')
+      const track = sw ? sw.querySelector('.switch__track') : null
+      return {
+        buttons,
+        hasSwitch: !!sw,
+        hasLegacy: !!legacy,
+        trackW: track ? Math.round(track.getBoundingClientRect().width) : 0,
+        budget: document.querySelector('.notelist__budget')?.textContent?.trim() ?? '',
+      }
+    })()`)
+    check(
+      '保存位置是两个并列按钮',
+      side.buttons.length === 2 && side.buttons[0].includes('更改位置'),
+      side.buttons.join(' / '),
+    )
+    check(
+      '开关用全局那一套（不是自制的 toggle）',
+      side.hasSwitch === true && side.hasLegacy === false,
+      JSON.stringify({ switch: side.hasSwitch, toggle: side.hasLegacy }),
+    )
+    check('开关尺寸与设置页一致（38×22）', side.trackW === 38, `${side.trackW}px`)
+    check('底栏显示场数与占用', /场/.test(side.budget) && /占用/.test(side.budget), side.budget)
+
     await shot(cdp, 'notes-list.png')
   },
 
@@ -8484,6 +8566,12 @@ const scenarios = {
     check('批注在正文右侧另起一列', layout.sideBySide === true)
     check('已有批注挂到对应段落', layout.cards >= 2, `${layout.cards} 条`)
     check('批注按钮常显（不靠悬停）', Number(layout.toolsOpacity) > 0.3, layout.toolsOpacity)
+
+    const reDiarize = await cdp.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.work__head button')].find((b) => b.textContent.includes('重新区分'))
+      return btn ? { found: true, title: btn.title } : { found: false }
+    })()`)
+    check('已结束且有音频时给出「重新区分」入口', reDiarize.found === true, JSON.stringify(reDiarize))
 
     // 加一条批注
     const before = layout.cards
@@ -8519,6 +8607,119 @@ const scenarios = {
     await sleep(350)
     const edited = await cdp.evaluate(`document.querySelectorAll('.mrow__body')[1]?.textContent?.trim() ?? ''`)
     check('双击能改字并即时生效', editResult && committed === true && edited === '这句话被我改过了', edited)
+
+    // 笔按钮：点开就能改，不用先猜「双击」
+    const penOk = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.notecard')].find((c) => c.querySelector('.notecard__text'))
+      const btn = card ? [...card.querySelectorAll('.notecard__acts button')].find((b) => b.title.includes('修改')) : null
+      if (!btn) return false
+      btn.click()
+      return true
+    })()`)
+    await sleep(200)
+    const editOpen = await cdp.evaluate(`(() => ({
+      ta: !!document.querySelector('.notecard__editor'),
+      acts: document.querySelectorAll('.notecard__edit-actions button').length,
+    }))()`)
+    check(
+      '批注上有笔按钮，点开就进编辑',
+      penOk === true && editOpen.ta === true,
+      JSON.stringify(editOpen),
+    )
+    check('编辑态给出「保存 / 取消」两个按钮', editOpen.acts === 2, `${editOpen.acts} 个`)
+
+    await cdp.evaluate(`(() => {
+      const ta = document.querySelector('.notecard__editor')
+      ta.value = '用按钮保存的'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      const save = [...document.querySelectorAll('.notecard__edit-actions button')].find((b) => b.textContent.includes('保存'))
+      save?.click()
+      return true
+    })()`)
+    await sleep(250)
+    const savedText = await cdp.evaluate(`document.querySelector('.notecard__text')?.textContent?.trim() ?? ''`)
+    check('点保存按钮也能存下', savedText === '用按钮保存的', savedText)
+
+    // 卡片限高：长图不许把批注撑成一条竖线
+    const cardBox = await cdp.evaluate(`(() => {
+      const card = [...document.querySelectorAll('.notecard')].find((c) => c.querySelector('img'))
+      if (!card) return null
+      const scroll = card.querySelector('.notecard__scroll')
+      return {
+        h: Math.round(card.getBoundingClientRect().height),
+        scrollH: scroll.scrollHeight,
+        clientH: scroll.clientHeight,
+      }
+    })()`)
+    check('长图不会把批注卡片撑爆', Boolean(cardBox) && cardBox.h <= 270, JSON.stringify(cardBox))
+    check(
+      '超出部分在卡片内部滚',
+      Boolean(cardBox) && cardBox.scrollH > cardBox.clientH + 4,
+      JSON.stringify(cardBox),
+    )
+
+    // 点图片开查看器
+    await cdp.evaluate(`document.querySelector('.notecard__images img')?.click()`)
+    await sleep(250)
+    const viewerOpen = await cdp.evaluate(`(() => {
+      const v = document.querySelector('.viewer')
+      return v ? { open: true, pct: v.querySelector('.viewer__pct')?.textContent ?? '' } : { open: false }
+    })()`)
+    check('点图片打开查看器', viewerOpen.open === true, JSON.stringify(viewerOpen))
+
+    // 滚轮放大：派发之后要等一帧，Vue 的更新在微任务里，同一个求值里读到的还是旧值
+    await cdp.evaluate(`(() => {
+      const v = document.querySelector('.viewer')
+      v?.dispatchEvent(
+        new WheelEvent('wheel', { deltaY: -200, bubbles: true, cancelable: true, clientX: 400, clientY: 300 }),
+      )
+      return true
+    })()`)
+    await sleep(160)
+    const zoomed = await cdp.evaluate(`document.querySelector('.viewer__pct')?.textContent ?? ''`)
+    check('滚轮能放大', Number.parseInt(zoomed, 10) > 100, String(zoomed))
+
+    await cdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+    await sleep(200)
+    check('Esc 关闭查看器', (await cdp.evaluate(`!!document.querySelector('.viewer')`)) === false)
+
+    // 批注逐字修改：双击进编辑、失焦提交
+    const noteBefore = await cdp.evaluate(`document.querySelector('.notecard__text')?.textContent?.trim() ?? ''`)
+    await cdp.evaluate(`document.querySelector('.notecard__text')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`)
+    await sleep(200)
+    const noteTyped = await cdp.evaluate(`(() => {
+      const ta = document.querySelector('.notecard__editor')
+      if (!ta) return false
+      ta.value = '批注也能逐字改了'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      ta.dispatchEvent(new Event('blur'))
+      return true
+    })()`)
+    await sleep(300)
+    const noteAfter = await cdp.evaluate(`document.querySelector('.notecard__text')?.textContent?.trim() ?? ''`)
+    check(
+      '批注能逐字修改',
+      noteTyped === true && noteAfter === '批注也能逐字改了',
+      `${noteBefore} → ${noteAfter}`,
+    )
+
+    // 录音态：区分还没做，段头不能报「讲话人 1」
+    await cdp.evaluate(`(() => {
+      const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
+      pinia.get('meeting').doc.state = 'recording'
+      return true
+    })()`)
+    await sleep(250)
+    const pendingText = await cdp.evaluate(
+      `[...document.querySelectorAll('.mrow__speaker')].map((el) => el.textContent.trim())[0] ?? ''`,
+    )
+    check('录音中的讲话人显示为待区分', pendingText === '等待区分讲话人', pendingText)
+    await cdp.evaluate(`(() => {
+      const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
+      pinia.get('meeting').doc.state = 'closed'
+      return true
+    })()`)
+    await sleep(200)
 
     await shot(cdp, 'notes-workbench.png')
   },
