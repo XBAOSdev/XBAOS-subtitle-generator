@@ -8389,6 +8389,140 @@ const scenarios = {
     await shot(cdp, 'draft-reorder.png')
   },
 
+  /* ------------------------------------------------------------ 实时纪要 */
+
+  async 'notes-list'(cdp) {
+    await goto(cdp, BASE + '/?view=notes&demo=1')
+    await sleep(500)
+
+    const nav = await cdp.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.sidebar__item')].find((b) => b.textContent.includes('实时纪要'))
+      if (!btn) return { found: false }
+      const beta = btn.querySelector('.sidebar__beta')
+      const icon = btn.querySelector('svg')
+      const b = btn.getBoundingClientRect()
+      const br = beta?.getBoundingClientRect()
+      const ir = icon?.getBoundingClientRect()
+      return {
+        found: true,
+        beta: beta?.textContent ?? '',
+        bottomRight: br ? br.right > (b.left + b.width) / 2 && br.bottom > (b.top + b.height) / 2 : false,
+        active: btn.classList.contains('is-active'),
+        overlap: br && ir ? !(br.top >= ir.bottom - 0.5 || br.bottom <= ir.top + 0.5) : null,
+      }
+    })()`)
+    check('侧栏有实时纪要入口', nav.found === true)
+    check('入口带 beta 标签', nav.beta === 'beta', nav.beta ?? '')
+    check('beta 打在按钮右下角', nav.bottomRight === true)
+    check('当前停在实时纪要', nav.active === true)
+
+    const rows = await cdp.evaluate(`document.querySelectorAll('.noterow').length`)
+    check('列表按行显示纪要', rows >= 2, `${rows} 行`)
+
+    const meta = await cdp.evaluate(`(() => {
+      const row = document.querySelector('.noterow')
+      return { name: row?.querySelector('.noterow__name')?.textContent ?? '', meta: row?.querySelector('.noterow__meta')?.textContent ?? '' }
+    })()`)
+    check(
+      '行上带时间、时长与人数',
+      meta.name.length > 0 && /\d{2}:\d{2}/.test(meta.meta) && meta.meta.includes('讲话人'),
+      meta.meta,
+    )
+
+    // 收起侧栏：beta 仍要显示，且不能压住图标
+    await cdp.evaluate(`document.querySelector('.sidebar__collapse')?.click()`)
+    await sleep(450)
+    const collapsed = await cdp.evaluate(`(() => {
+      const side = document.querySelector('.sidebar')
+      const beta = document.querySelector('.sidebar__beta')
+      const icon = document.querySelector('.sidebar__item.is-active svg')
+      if (!beta) return null
+      const cs = getComputedStyle(beta)
+      const br = beta.getBoundingClientRect()
+      const ir = icon?.getBoundingClientRect()
+      const sr = side.getBoundingClientRect()
+      return {
+        collapsed: side.classList.contains('is-collapsed'),
+        visible: cs.opacity !== '0' && cs.display !== 'none' && br.width > 0,
+        inside: br.right <= sr.right + 1 && br.left >= sr.left - 1,
+        overlap: ir ? !(br.top >= ir.bottom - 0.5 || br.bottom <= ir.top + 0.5) : null,
+      }
+    })()`)
+    check('收起侧栏后 beta 仍显示', collapsed?.visible === true, JSON.stringify(collapsed))
+    check('收起后 beta 仍在栏内', collapsed?.inside === true)
+    check('收起后 beta 不压住图标', collapsed?.overlap === false, JSON.stringify(collapsed))
+    await cdp.evaluate(`document.querySelector('.sidebar__collapse')?.click()`)
+    await sleep(300)
+    await shot(cdp, 'notes-list.png')
+  },
+
+  async 'notes-workbench'(cdp) {
+    await goto(cdp, BASE + '/?view=notes&demo=1')
+    await sleep(450)
+    await cdp.evaluate(`document.querySelector('.noterow')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`)
+    await sleep(500)
+
+    const layout = await cdp.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.mrow')]
+      const first = rows[0]
+      const text = first?.querySelector('.mrow__body')
+      const notes = first?.querySelector('.mrow__notes')
+      const t = text?.getBoundingClientRect()
+      const n = notes?.getBoundingClientRect()
+      const tools = first?.querySelector('.mrow__tools')
+      return {
+        rows: rows.length,
+        cards: document.querySelectorAll('.notecard').length,
+        sideBySide: t && n ? n.left > t.left + 40 : false,
+        time: first?.querySelector('.mrow__time')?.textContent?.trim() ?? '',
+        speaker: first?.querySelector('.mrow__speaker')?.textContent?.trim() ?? '',
+        toolsOpacity: tools ? getComputedStyle(tools).opacity : '0',
+      }
+    })()`)
+    check('工作台按段落列出正文', layout.rows >= 5, `${layout.rows} 段`)
+    check('段头有时间与讲话人', /\d{2}:\d{2}/.test(layout.time) && layout.speaker.length > 0, `${layout.time} ${layout.speaker}`)
+    check('批注在正文右侧另起一列', layout.sideBySide === true)
+    check('已有批注挂到对应段落', layout.cards >= 2, `${layout.cards} 条`)
+    check('批注按钮常显（不靠悬停）', Number(layout.toolsOpacity) > 0.3, layout.toolsOpacity)
+
+    // 加一条批注
+    const before = layout.cards
+    await cdp.evaluate(`document.querySelector('.mrow__tools button')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`)
+    await sleep(250)
+    const typed = await cdp.evaluate(`(() => {
+      const ta = document.querySelector('.composer__text')
+      if (!ta) return false
+      ta.value = '这一段要补一句数据'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`)
+    await cdp.evaluate(`[...document.querySelectorAll('.composer__actions button')].find((b) => b.textContent.includes('添加'))?.click()`)
+    await sleep(350)
+    const after = await cdp.evaluate(`document.querySelectorAll('.notecard').length`)
+    check('能新增一条文字批注', typed && after === before + 1, `${before} → ${after}`)
+
+    // 改一段的字（双击进编辑）
+    const editResult = await cdp.evaluate(`(() => {
+      const text = document.querySelectorAll('.mrow__body')[1]
+      text?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      return !!text
+    })()`)
+    await sleep(250)
+    const committed = await cdp.evaluate(`(() => {
+      const ta = document.querySelector('.mrow__editor')
+      if (!ta) return null
+      ta.value = '这句话被我改过了'
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      ta.dispatchEvent(new Event('blur'))
+      return true
+    })()`)
+    await sleep(350)
+    const edited = await cdp.evaluate(`document.querySelectorAll('.mrow__body')[1]?.textContent?.trim() ?? ''`)
+    check('双击能改字并即时生效', editResult && committed === true && edited === '这句话被我改过了', edited)
+
+    await shot(cdp, 'notes-workbench.png')
+  },
+
 }
 
 /* ---------------------------------------------------------------------- main */

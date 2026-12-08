@@ -236,6 +236,13 @@ withDefaults(
       <path d="M12 17.8V21M8.6 21h6.8" />
     </template>
 
+    <template v-else-if="name === 'image'">
+      <!-- 图片：相框 + 一轮小太阳 + 一道山脊 -->
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <circle cx="8.6" cy="9.6" r="1.5" />
+      <path d="M4.2 17.2 9.4 12l3.2 3.2 2.8-2.8 4.4 4.4" />
+    </template>
+
     <!-- 系统 -->
     <template v-else-if="name === 'settings'">
       <path

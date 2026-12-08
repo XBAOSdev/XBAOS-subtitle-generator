@@ -6,6 +6,7 @@
  */
 
 import type { InferenceBackend, PunctuationOptions, SubtitleSegment } from './index'
+import type { MeetingDoc, MeetingSummary } from './meeting'
 
 /** 引擎支持的推理后端清单，随编译配置变化 */
 export type EngineBackendName = 'cpu' | 'vulkan'
@@ -578,6 +579,40 @@ export interface XbaosBridge {
       removed: number
       stats: MediaCacheStats
     }>
+  }
+
+  /**
+   * 实时纪要。
+   *
+   * 一个目录一个项目，路径由主进程拼；渲染进程只传项目 id、相对路径与字节。
+   * 保存位置可改，所以这里没有「目录」入口 —— 列表页要显示时走 `root()`。
+   */
+  meeting: {
+    root: () => Promise<{ root: string; defaultRoot: string }>
+    setRoot: (dir: string) => Promise<{ ok: boolean; root: string }>
+    openRoot: () => Promise<{ ok: boolean }>
+    list: () => Promise<{ root: string; rows: MeetingSummary[] }>
+    create: (opts?: {
+      name?: string
+      source?: 'mic' | 'system' | 'mix'
+    }) => Promise<{ id: string; dir: string; doc: MeetingDoc }>
+    read: (id: string) => Promise<{ id: string; dir: string; doc: MeetingDoc }>
+    write: (id: string, doc: MeetingDoc) => Promise<{ ok: boolean }>
+    /** 录音分段落盘。data 为 16kHz 单声道 16 位 WAV 的字节 */
+    saveChunk: (id: string, index: number, data: Uint8Array) => Promise<{ rel: string; bytes: number }>
+    /** 拼整段并清掉分段。files 按顺序给出相对路径 */
+    mergeChunks: (id: string, files: string[]) => Promise<{ audio: string; seconds: number; bytes: number }>
+    saveAsset: (id: string, data: Uint8Array, ext: string) => Promise<{ rel: string; bytes: number }>
+    /** 返回 data URL，界面直接塞给 img */
+    readAsset: (id: string, rel: string) => Promise<string>
+    remove: (id: string) => Promise<{ ok: boolean }>
+    rename: (id: string, name: string) => Promise<{ id: string }>
+    reveal: (id: string) => Promise<{ ok: boolean }>
+    clipboardImage: () => Promise<{ bytes: Uint8Array; width: number; height: number } | null>
+    saveReport: (report: {
+      name: string
+      data: Uint8Array
+    }) => Promise<{ ok: boolean; path?: string; canceled?: boolean }>
   }
 
   fs: {

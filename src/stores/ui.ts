@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
 import { uid } from '@/utils/id'
 
-export type ViewKey = 'home' | 'editor' | 'models' | 'settings' | 'about'
+export type ViewKey = 'home' | 'editor' | 'notes' | 'models' | 'settings' | 'about'
 
 export type ToastType = 'info' | 'success' | 'warning' | 'error'
 

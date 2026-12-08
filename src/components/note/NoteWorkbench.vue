@@ -1,0 +1,910 @@
+<script setup lang="ts">
+/**
+ * 纪要工作台。
+ *
+ * 两列：左边是段落（正常文档流，决定整体高度），右边是这一段的批注。
+ * 批注用同一行的第二列承载，而不是绝对定位 —— 行高由两边较高的一边决定，
+ * 于是「一句批注比正文长」时它自然把这一行撑开，下一段跟着往下走，
+ * 既不会互相压住，也不需要监听高度重算位置。
+ *
+ * 底栏两态：录音时是计时与暂停/终止，结束后原位变成播放控制与导出。
+ */
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useMeetingStore } from '@/stores/meeting'
+import Icon from '@/components/Icon.vue'
+import type { Paragraph } from '@/utils/paragraphs'
+import type { MeetingNote } from '@/types/meeting'
+
+const meeting = useMeetingStore()
+
+const audioEl = ref<HTMLAudioElement | null>(null)
+const playing = ref(false)
+const current = ref(0)
+const total = ref(0)
+
+const editingKey = ref<string | null>(null)
+const editText = ref('')
+const composerKey = ref<string | null>(null)
+const composerText = ref('')
+const dropKey = ref<string | null>(null)
+const speakerEdit = ref<{ index: number; text: string } | null>(null)
+const imageInput = ref<HTMLInputElement | null>(null)
+const imageTarget = ref(0)
+
+const imageUrls = ref<Record<string, string>>({})
+
+const paragraphs = computed(() => meeting.paragraphs)
+const notesOf = (key: string): MeetingNote[] => meeting.notesByParagraph.get(key) ?? []
+
+function clock(sec: number): string {
+  const totalSec = Math.max(0, Math.round(sec))
+  const h = Math.floor(totalSec / 3600)
+  const m = Math.floor((totalSec % 3600) / 60)
+  const s = totalSec % 60
+  const mm = String(m).padStart(2, '0')
+  const ss = String(s).padStart(2, '0')
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+/* ---------------------------------------------------------------- 导航 */
+
+async function goBack(): Promise<void> {
+  pause()
+  await meeting.back()
+}
+
+/* ---------------------------------------------------------------- 播放 */
+
+function togglePlay(): void {
+  const el = audioEl.value
+  if (!el) return
+  if (el.paused) void el.play()
+  else el.pause()
+}
+
+function pause(): void {
+  audioEl.value?.pause()
+}
+
+function onTime(): void {
+  const el = audioEl.value
+  if (el) current.value = el.currentTime
+}
+
+function onMeta(): void {
+  const el = audioEl.value
+  if (el) total.value = Number.isFinite(el.duration) ? el.duration : meeting.duration
+}
+
+function seek(sec: number): void {
+  const el = audioEl.value
+  if (!el) return
+  el.currentTime = Math.max(0, Math.min(sec, el.duration || sec))
+  current.value = el.currentTime
+}
+
+function onScrub(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  seek(value)
+}
+
+watch(
+  () => meeting.audioUrl,
+  () => {
+    current.value = 0
+    total.value = 0
+    playing.value = false
+  },
+)
+
+/* ---------------------------------------------------------------- 段落编辑 */
+
+function startEdit(p: Paragraph): void {
+  if (!meeting.canEdit) return
+  editingKey.value = p.key
+  editText.value = p.text
+}
+
+function commitEdit(p: Paragraph): void {
+  if (editingKey.value !== p.key) return
+  const text = editText.value
+  editingKey.value = null
+  if (text.trim() && text !== p.text) meeting.updateParagraph(p.key, text)
+}
+
+function cancelEdit(): void {
+  editingKey.value = null
+}
+
+function startSpeaker(index: number): void {
+  speakerEdit.value = { index, text: meeting.speakerName(index) }
+}
+
+function commitSpeaker(): void {
+  const hit = speakerEdit.value
+  speakerEdit.value = null
+  if (!hit) return
+  meeting.renameSpeaker(hit.index, hit.text)
+}
+
+/* ---------------------------------------------------------------- 批注 */
+
+/** 录音中锚当前播放头（正在说的这句），历史态锚段首 */
+function anchorOf(p: Paragraph): number {
+  return meeting.isRecording ? meeting.elapsed : p.start
+}
+
+function openComposer(p: Paragraph): void {
+  composerKey.value = p.key
+  composerText.value = ''
+}
+
+function submitComposer(p: Paragraph): void {
+  const text = composerText.value.trim()
+  const key = composerKey.value
+  composerKey.value = null
+  composerText.value = ''
+  if (!text || key !== p.key) return
+  meeting.addTextNote(anchorOf(p), text)
+}
+
+function pickImages(p: Paragraph): void {
+  imageTarget.value = anchorOf(p)
+  imageInput.value?.click()
+}
+
+async function onImagePicked(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  if (!files.length) return
+  await meeting.addImages(imageTarget.value, files)
+  await loadImages()
+}
+
+async function onDrop(event: DragEvent, p: Paragraph): Promise<void> {
+  dropKey.value = null
+  const files = [...(event.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'))
+  if (!files.length) return
+  await meeting.addImages(anchorOf(p), files)
+  await loadImages()
+}
+
+async function pasteImage(p: Paragraph): Promise<void> {
+  await meeting.addClipboardImage(anchorOf(p))
+  await loadImages()
+}
+
+async function loadImages(): Promise<void> {
+  const notes = meeting.doc?.notes ?? []
+  for (const note of notes) {
+    for (const image of note.images) {
+      if (imageUrls.value[image.file]) continue
+      const url = await meeting.noteImageUrl(image.file)
+      if (url) imageUrls.value = { ...imageUrls.value, [image.file]: url }
+    }
+  }
+}
+
+watch(
+  () => (meeting.doc?.notes ?? []).map((n) => n.images.map((i) => i.file).join(',')).join('|'),
+  () => void loadImages(),
+  { immediate: true },
+)
+
+async function removeNote(seq: number): Promise<void> {
+  await meeting.removeNote(seq)
+}
+
+/* ---------------------------------------------------------------- 录音控制 */
+
+async function togglePause(): Promise<void> {
+  if (meeting.phase === 'paused') await meeting.resume()
+  else meeting.pause()
+}
+
+async function stopRecording(): Promise<void> {
+  await meeting.stop()
+  await loadImages()
+}
+
+onBeforeUnmount(() => {
+  pause()
+})
+</script>
+
+<template>
+  <div class="work">
+    <header class="work__head">
+      <button class="work__back" type="button" title="返回列表" @click="goBack">
+        <Icon name="chevron-left" :size="14" />
+        返回
+      </button>
+      <span class="work__name" :title="meeting.doc?.name">{{ meeting.doc?.name }}</span>
+      <span class="work__status" :class="{ 'is-live': meeting.isRecording }">
+        {{ meeting.statusText }}
+      </span>
+      <button
+        v-if="!meeting.isRecording && meeting.phase === 'idle'"
+        class="btn work__export"
+        type="button"
+        :disabled="!paragraphs.length"
+        @click="meeting.exportReport()"
+      >
+        <Icon name="download" :size="13" />
+        导出报告
+      </button>
+    </header>
+
+    <div v-if="meeting.recovery" class="work__banner">
+      <Icon name="alert" :size="13" />
+      <span>
+        上次录音中断了，已恢复 {{ meeting.recovery.chunks }} 段，约
+        {{ Math.round(meeting.recovery.seconds / 60) }} 分钟。
+      </span>
+      <button type="button" @click="meeting.finishRecovery()">补识别并结束</button>
+      <button type="button" class="is-quiet" @click="meeting.discardRecovery()">丢弃分段</button>
+    </div>
+
+    <div class="work__body">
+      <div v-if="!paragraphs.length" class="work__empty">
+        <template v-if="meeting.isRecording">
+          <Icon name="wave" :size="22" />
+          <p>正在收音</p>
+          <span>第一段会在停下来之后出现。连续说话超过 90 秒也会先落一段，不必等太久。</span>
+        </template>
+        <template v-else>
+          <Icon name="mic" :size="22" />
+          <p>还没有内容</p>
+          <span>回到列表点「开始录音」，录音结束后这里会出现带讲话人与时间的段落。</span>
+        </template>
+      </div>
+
+      <div v-for="p in paragraphs" :key="p.key" class="mrow">
+        <div class="mrow__text">
+          <div class="mrow__head">
+            <button class="mrow__time" type="button" :title="'跳到 ' + clock(p.start)" @click="seek(p.start)">
+              {{ clock(p.start) }}
+            </button>
+            <input
+              v-if="speakerEdit && speakerEdit.index === p.speaker"
+              v-model="speakerEdit.text"
+              class="mrow__speaker-edit"
+              @keydown.enter.prevent="commitSpeaker"
+              @keydown.esc.prevent="speakerEdit = null"
+              @blur="commitSpeaker"
+            />
+            <button
+              v-else
+              class="mrow__speaker"
+              type="button"
+              :title="'改名（当前：' + meeting.speakerName(p.speaker) + '）'"
+              @click="startSpeaker(p.speaker)"
+            >
+              {{ meeting.speakerName(p.speaker) }}
+            </button>
+            <span v-if="p.edited" class="mrow__edited">已改</span>
+
+            <span class="mrow__tools">
+              <button type="button" title="加批注" @click="openComposer(p)">
+                <Icon name="quote" :size="13" />
+              </button>
+              <button type="button" title="加图片" @click="pickImages(p)">
+                <Icon name="image" :size="13" />
+              </button>
+            </span>
+          </div>
+
+          <textarea
+            v-if="editingKey === p.key"
+            v-model="editText"
+            class="mrow__editor"
+            rows="3"
+            @keydown.esc.prevent="cancelEdit"
+            @keydown.ctrl.enter.prevent="commitEdit(p)"
+            @blur="commitEdit(p)"
+          />
+          <p
+            v-else
+            class="mrow__body"
+            :class="{ 'is-locked': !meeting.canEdit }"
+            :title="meeting.canEdit ? '双击改字' : '录音结束前不可编辑'"
+            @dblclick="startEdit(p)"
+          >
+            {{ p.text }}
+          </p>
+        </div>
+
+        <div
+          class="mrow__notes"
+          :class="{ 'is-drop': dropKey === p.key }"
+          @dragenter.prevent.stop="dropKey = p.key"
+          @dragover.prevent.stop="dropKey = p.key"
+          @dragleave="dropKey = null"
+          @drop.prevent.stop="onDrop($event, p)"
+        >
+          <article v-for="note in notesOf(p.key)" :key="note.seq" class="notecard">
+            <div class="notecard__head">
+              <span class="notecard__time">{{ clock(note.at) }}</span>
+              <button class="notecard__del" type="button" title="删除这条批注" @click="removeNote(note.seq)">
+                <Icon name="trash" :size="12" />
+              </button>
+            </div>
+            <p v-if="note.text" class="notecard__text">{{ note.text }}</p>
+            <div v-if="note.images.length" class="notecard__images">
+              <img
+                v-for="img in note.images"
+                :key="img.file"
+                :src="imageUrls[img.file]"
+                :alt="'批注图片'"
+                loading="lazy"
+              />
+            </div>
+          </article>
+
+          <div v-if="composerKey === p.key" class="composer">
+            <textarea
+              v-model="composerText"
+              class="composer__text"
+              rows="2"
+              placeholder="记一句"
+              @keydown.ctrl.enter.prevent="submitComposer(p)"
+              @keydown.esc.prevent="composerKey = null"
+            />
+            <div class="composer__actions">
+              <button type="button" @click="pickImages(p)">
+                <Icon name="image" :size="12" />
+                图片
+              </button>
+              <button type="button" @click="pasteImage(p)">读剪贴板</button>
+              <span class="composer__gap" />
+              <button type="button" class="is-quiet" @click="composerKey = null">取消</button>
+              <button type="button" class="is-primary" @click="submitComposer(p)">添加</button>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+    <footer class="work__foot">
+      <template v-if="meeting.isRecording || meeting.phase === 'finishing'">
+        <span class="rec">
+          <span class="rec__dot" :class="{ 'is-paused': meeting.phase === 'paused' }" />
+          {{ clock(meeting.elapsed) }}
+        </span>
+        <span class="work__foot-note">
+          {{ meeting.statusText }}
+          <template v-if="meeting.pending">　识别中 {{ meeting.pending }} 段</template>
+          <template v-else-if="meeting.chunkCount">　已落 {{ meeting.chunkCount }} 段</template>
+        </span>
+        <span class="work__foot-gap" />
+        <button
+          class="btn"
+          type="button"
+          :disabled="meeting.phase === 'finishing'"
+          @click="togglePause"
+        >
+          <Icon :name="meeting.phase === 'paused' ? 'play' : 'pause'" :size="13" />
+          {{ meeting.phase === 'paused' ? '继续' : '暂停' }}
+        </button>
+        <button class="btn btn--primary" type="button" :disabled="meeting.phase === 'finishing'" @click="stopRecording">
+          <Icon name="stop" :size="12" />
+          终止
+        </button>
+      </template>
+
+      <template v-else>
+        <button class="work__play" type="button" :disabled="!meeting.audioUrl" :title="playing ? '暂停' : '播放'" @click="togglePlay">
+          <Icon :name="playing ? 'pause' : 'play'" :size="14" />
+        </button>
+        <span class="work__clock">{{ clock(current) }} / {{ clock(total || meeting.duration) }}</span>
+        <input
+          class="work__scrub"
+          type="range"
+          min="0"
+          :max="Math.max(1, Math.round(total || meeting.duration))"
+          step="1"
+          :value="Math.round(current)"
+          :disabled="!meeting.audioUrl"
+          @input="onScrub"
+        />
+        <span v-if="meeting.audioError" class="work__foot-error" :title="meeting.audioError">
+          音频不可用
+        </span>
+        <span v-else-if="!meeting.audioUrl" class="work__foot-note">没有整段音频</span>
+      </template>
+    </footer>
+
+    <audio
+      ref="audioEl"
+      :src="meeting.audioUrl || undefined"
+      preload="metadata"
+      @timeupdate="onTime"
+      @loadedmetadata="onMeta"
+      @play="playing = true"
+      @pause="playing = false"
+      @ended="playing = false"
+    />
+
+    <input
+      ref="imageInput"
+      class="work__file"
+      type="file"
+      accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+      multiple
+      @change="onImagePicked"
+    />
+  </div>
+</template>
+
+<style scoped>
+.work {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg-base);
+}
+
+.work__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 42px;
+  padding: 0 var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.work__back {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 var(--space-2) 0 var(--space-1);
+  border-radius: var(--radius-md);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.work__back:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.work__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-primary);
+}
+
+.work__status {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.work__status.is-live {
+  color: var(--color-warning-text);
+}
+
+.work__export {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 26px;
+  padding: 0 var(--space-3);
+}
+
+.work__banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 8px var(--space-5);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning-text);
+  font-size: 11px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.work__banner button {
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  font-size: 11px;
+}
+
+.work__banner button.is-quiet {
+  color: var(--color-text-secondary);
+}
+
+.work__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: var(--space-5) var(--space-6) var(--space-8);
+}
+
+.work__empty {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--color-text-tertiary);
+  text-align: center;
+}
+
+.work__empty p {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+}
+
+.work__empty span {
+  max-width: 420px;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.mrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 250px;
+  gap: var(--space-5);
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.mrow:last-child {
+  border-bottom: none;
+}
+
+.mrow__text {
+  min-width: 0;
+}
+
+.mrow__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: 4px;
+}
+
+.mrow__time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+  padding: 0 2px;
+  border-radius: var(--radius-sm);
+}
+
+.mrow__time:hover {
+  color: var(--color-accent-text);
+  background: var(--color-bg-hover);
+}
+
+.mrow__speaker {
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  color: var(--color-text-secondary);
+  padding: 0 2px;
+  border-radius: var(--radius-sm);
+}
+
+.mrow__speaker:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.mrow__speaker-edit {
+  width: 90px;
+  font-size: 11px;
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+  outline: none;
+  color: var(--color-text-primary);
+}
+
+.mrow__edited {
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-inset);
+}
+
+.mrow__tools {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+  /*
+   * 常显，不做悬停露出：悬停才出现的按钮，第一次用的人根本不知道它在那儿
+   * （方案 6.3 的同一条理由）。默认用三级文字色，hover 才提亮。
+   */
+  opacity: 0.55;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.mrow:hover .mrow__tools,
+.mrow__tools:focus-within {
+  opacity: 1;
+}
+
+.mrow__tools button {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+}
+
+.mrow__tools button:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.mrow__body {
+  margin: 0;
+  /* 一行太长眼睛会串行，限到一个适合阅读的宽度 */
+  max-width: 760px;
+  font-size: var(--font-size-sm);
+  line-height: 1.8;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.mrow__body.is-locked {
+  color: var(--color-text-secondary);
+}
+
+.mrow__editor {
+  width: 100%;
+  padding: var(--space-2);
+  font-size: var(--font-size-sm);
+  line-height: 1.8;
+  color: var(--color-text-primary);
+  background: var(--color-bg-raised);
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+  resize: vertical;
+  outline: none;
+}
+
+.mrow__notes {
+  border-left: 1px solid var(--color-border);
+  padding-left: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 72px;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.mrow__notes.is-drop {
+  background: var(--color-accent-subtle);
+  border-radius: var(--radius-md);
+}
+
+.notecard {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.notecard__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.notecard__time {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-tertiary);
+}
+
+.notecard__del {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  opacity: 0;
+}
+
+.notecard:hover .notecard__del {
+  opacity: 1;
+}
+
+.notecard__del:hover {
+  color: var(--color-danger-text);
+  background: var(--color-bg-hover);
+}
+
+.notecard__text {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notecard__images {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: var(--space-2);
+}
+
+.notecard__images img {
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  display: block;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-bg-raised);
+}
+
+.composer__text {
+  width: 100%;
+  font-size: 11px;
+  line-height: 1.6;
+  background: transparent;
+  color: var(--color-text-primary);
+  resize: vertical;
+  outline: none;
+}
+
+.composer__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+}
+
+.composer__actions button {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer__actions button:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.composer__actions button.is-primary {
+  color: var(--color-accent-text);
+}
+
+.composer__actions button.is-quiet {
+  color: var(--color-text-tertiary);
+}
+
+.composer__gap {
+  flex: 1;
+}
+
+.work__foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 44px;
+  padding: 0 var(--space-5);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg-surface);
+}
+
+.rec {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.rec__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-danger);
+  animation: recpulse 1.6s ease-in-out infinite;
+}
+
+.rec__dot.is-paused {
+  background: var(--color-text-tertiary);
+  animation: none;
+}
+
+@keyframes recpulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.work__foot-note {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.work__foot-gap {
+  flex: 1;
+}
+
+.work__play {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--color-bg-raised);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  color: var(--color-text-primary);
+}
+
+.work__play:hover {
+  background: var(--color-bg-hover);
+}
+
+.work__play:disabled {
+  opacity: 0.45;
+}
+
+.work__clock {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+  min-width: 86px;
+}
+
+.work__scrub {
+  flex: 1;
+  height: 3px;
+  accent-color: var(--color-accent);
+}
+
+.work__foot-error {
+  font-size: 11px;
+  color: var(--color-warning-text);
+}
+
+.work__file {
+  display: none;
+}
+
+.work audio {
+  display: none;
+}
+</style>

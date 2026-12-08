@@ -19,6 +19,7 @@ import EditorView from '@/views/EditorView.vue'
 import ModelView from '@/views/ModelView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import AboutView from '@/views/AboutView.vue'
+import NotesView from '@/views/NotesView.vue'
 import AssistView from '@/views/AssistView.vue'
 
 import type { AssistSubmitPayload } from '@/types/engine'
@@ -44,6 +45,7 @@ const logs = useLogStore()
 const views = {
   home: HomeView,
   editor: EditorView,
+  notes: NotesView,
   models: ModelView,
   settings: SettingsView,
   about: AboutView,
@@ -81,6 +83,8 @@ function onDragLeave(): void {
 }
 
 function onDrop(event: DragEvent): void {
+  // 页面内部自己处理过的拖放（纪要批注的图片）不再往上送
+  if (event.defaultPrevented) return
   event.preventDefault()
   dragDepth = 0
   dragActive.value = false

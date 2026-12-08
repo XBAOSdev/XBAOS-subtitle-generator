@@ -21,6 +21,24 @@ import { promisify } from 'node:util'
 import { EngineClient, EngineCanceledError, EngineCrashError } from './engine-client.js'
 import { PlayableCache, needsSystemDecoder } from './media-cache.js'
 import { concatWav } from './wav-export.js'
+import {
+  createNote as meetingCreate,
+  getRoot as meetingRoot,
+  listNotes as meetingList,
+  mergeChunks as meetingMerge,
+  openRoot as meetingOpenRoot,
+  readAsset as meetingReadAsset,
+  readClipboardImage,
+  readNote as meetingRead,
+  removeNote as meetingRemove,
+  renameNote as meetingRename,
+  revealNote as meetingReveal,
+  saveAsset as meetingSaveAsset,
+  saveChunk as meetingSaveChunk,
+  saveReport as meetingSaveReport,
+  setRoot as meetingSetRoot,
+  writeNote as meetingWrite,
+} from './meeting.js'
 import { decodeTextAuto, encodeSubtitle } from './encoding.js'
 import {
   PROJECT_EXT,
@@ -1244,8 +1262,8 @@ function createRecordWindow() {
  * 这是唯一能拿到系统播放音频的方式）。
  *
  * `desktopCapturer.getSources` 是异步的，必须等它回来再 `callback`。
- * 挂在 defaultSession 上：只有录音窗口会调 `getDisplayMedia`，
- * 主窗口与辅助窗口里没有这个调用点。
+ * 挂在 defaultSession 上，所以「录制音频」窗口与「实时纪要」工作台都能用 ——
+ * 两者都只取音频轨，不录屏。
  */
 function installDisplayMediaHandler() {
   session.defaultSession.setDisplayMediaRequestHandler(
@@ -2590,6 +2608,43 @@ function registerIpc() {
       return { ok: false, message: err instanceof Error ? err.message : String(err) }
     }
   })
+  // ---- 实时纪要
+  /*
+   * 纪要自成一套目录结构（一个目录一个项目），与字幕工程的 .xbsgp 读写分开：
+   * 字幕那条链路上有合并视图、自动草稿、子项目映射，纪要用不上也不该被牵连。
+   *
+   * 传字节的几个通道统一在这里转成 Uint8Array —— 渲染进程发过来的是
+   * ArrayBuffer 或 Uint8Array，而 Node 的 fs 只认 Buffer / TypedArray。
+   */
+  ipcMain.handle('meeting:root', () => meetingRoot())
+  ipcMain.handle('meeting:setRoot', (_event, dir) => meetingSetRoot(dir))
+  ipcMain.handle('meeting:openRoot', () => meetingOpenRoot())
+  ipcMain.handle('meeting:list', () => meetingList())
+  ipcMain.handle('meeting:create', (_event, opts) => meetingCreate(opts ?? {}))
+  ipcMain.handle('meeting:read', (_event, id) => meetingRead(id))
+  ipcMain.handle('meeting:write', (_event, id, doc) => meetingWrite(id, doc))
+  ipcMain.handle('meeting:saveChunk', (_event, id, index, data) =>
+    meetingSaveChunk(id, index, data instanceof Uint8Array ? data : new Uint8Array(data)),
+  )
+  ipcMain.handle('meeting:mergeChunks', (_event, id, files) => meetingMerge(id, files))
+  ipcMain.handle('meeting:asset', (_event, id, data, ext) =>
+    meetingSaveAsset(id, data instanceof Uint8Array ? data : new Uint8Array(data), ext),
+  )
+  ipcMain.handle('meeting:assetRead', (_event, id, rel) => meetingReadAsset(id, rel))
+  ipcMain.handle('meeting:remove', (_event, id) => meetingRemove(id))
+  ipcMain.handle('meeting:rename', (_event, id, name) => meetingRename(id, name))
+  ipcMain.handle('meeting:reveal', (_event, id) => meetingReveal(id))
+  ipcMain.handle('meeting:clipboardImage', () => {
+    const image = readClipboardImage()
+    if (!image) return null
+    return { bytes: image.bytes, width: image.width, height: image.height }
+  })
+  ipcMain.handle('meeting:saveReport', (_event, payload = {}) =>
+    meetingSaveReport({
+      name: payload.name,
+      data: payload.data instanceof Uint8Array ? payload.data : new Uint8Array(payload.data),
+    }),
+  )
 }
 
 // -------------------------------------------------------------- 生命周期

@@ -259,6 +259,35 @@ contextBridge.exposeInMainWorld('xbaos', {
     onClosed: (cb) => subscribe('record:closed', cb),
   },
 
+  // ---- 实时纪要
+  //
+  // 一个目录一个项目，目录由主进程按「文档\小包听幕\纪要」建。渲染进程只拿
+  // 相对路径与字节，不自己拼绝对路径 —— 保存位置是可以在列表页改的。
+  meeting: {
+    root: () => ipcRenderer.invoke('meeting:root'),
+    setRoot: (dir) => ipcRenderer.invoke('meeting:setRoot', dir),
+    openRoot: () => ipcRenderer.invoke('meeting:openRoot'),
+    list: () => ipcRenderer.invoke('meeting:list'),
+    create: (opts) => ipcRenderer.invoke('meeting:create', opts),
+    read: (id) => ipcRenderer.invoke('meeting:read', id),
+    write: (id, doc) => ipcRenderer.invoke('meeting:write', id, doc),
+    /** 录音分段落盘。data 为 Uint8Array */
+    saveChunk: (id, index, data) => ipcRenderer.invoke('meeting:saveChunk', id, index, data),
+    /** 拼整段并清分段。files 是相对目录的路径，按顺序 */
+    mergeChunks: (id, files) => ipcRenderer.invoke('meeting:mergeChunks', id, files),
+    /** 批注图片落盘，返回相对路径 */
+    saveAsset: (id, data, ext) => ipcRenderer.invoke('meeting:asset', id, data, ext),
+    /** 读图片转 data URL（界面里显示缩略图用） */
+    readAsset: (id, rel) => ipcRenderer.invoke('meeting:assetRead', id, rel),
+    remove: (id) => ipcRenderer.invoke('meeting:remove', id),
+    rename: (id, name) => ipcRenderer.invoke('meeting:rename', id, name),
+    reveal: (id) => ipcRenderer.invoke('meeting:reveal', id),
+    /** 剪贴板里的图片：{ bytes, width, height } 或 null */
+    clipboardImage: () => ipcRenderer.invoke('meeting:clipboardImage'),
+    /** 导出报告；report.data 为 Uint8Array */
+    saveReport: (report) => ipcRenderer.invoke('meeting:saveReport', report),
+  },
+
   // ---- 模型管理
   models: {
     /** 可下载模型的目录（含架构 / 发行者 / 协议 / 体积） */

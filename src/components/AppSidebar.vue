@@ -17,6 +17,8 @@ interface NavItem {
   icon: string
   label: string
   badge?: number
+  /** 右下角的小标签。目前只有「实时纪要」用 */
+  beta?: boolean
 }
 
 /**
@@ -44,6 +46,16 @@ const items = computed<NavItem[]>(() => [
     // 有多少条」。只看当前项目的话，切一下项目数字就变，且刚识别完的一批
     // 会顶掉原来的数，看起来像「新识别了几条」而不是「一共有几条」
     badge: project.allFiles || undefined,
+  },
+  {
+    /*
+     * 实时纪要。beta 标签打在按钮右下角，收起侧栏时同样显示 ——
+     * 收起后文字没了，这个小标签是唯一能说明「这一栏还是试验品」的东西。
+     */
+    key: 'notes',
+    icon: 'mic',
+    label: t('nav.notes'),
+    beta: true,
   },
   { key: 'models', icon: 'cpu', label: t('nav.models') },
   { key: 'settings', icon: 'settings', label: t('nav.settings') },
@@ -90,6 +102,12 @@ async function onUpdateClick(): Promise<void> {
           <Icon :name="item.icon" :size="16" />
           <span class="sidebar__label">{{ item.label }}</span>
           <span v-if="item.badge" class="sidebar__badge">{{ item.badge }}</span>
+          <!--
+            beta 标签绝对定位在按钮右下角：展开时压在文字基线右下，
+            收起时也留在图标旁边。不做悬停才出现 —— 它要说明的是
+            「这一栏是试验功能」，藏起来就起不到提示作用。
+          -->
+          <span v-if="item.beta" class="sidebar__beta">beta</span>
         </button>
       </li>
     </ul>
@@ -247,6 +265,48 @@ async function onUpdateClick(): Promise<void> {
 .sidebar__item.is-active .sidebar__badge {
   background: var(--color-bg-surface);
   color: var(--color-accent-text);
+}
+
+/*
+ * beta 小标签。
+ *
+ * 位置固定在按钮右下角：展开时在文字下方右侧，收起时落在图标下沿之外，
+ * 两种状态都看得见。字号压到 8px，是因为它只承担一个「这是试验功能」的
+ * 提示，不该和导航标签争视觉重量。
+ */
+.sidebar__beta {
+  position: absolute;
+  right: 7px;
+  bottom: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+  font-size: 8px;
+  line-height: 12px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+/* 展开时给标签留出位置，长名字也压不到 beta 上 */
+.sidebar__item:has(.sidebar__beta) .sidebar__label {
+  padding-right: 22px;
+}
+
+.sidebar.is-collapsed .sidebar__beta {
+  right: 3px;
+  bottom: 2px;
+  padding: 0 2px;
+  font-size: 7px;
+  line-height: 10px;
+}
+
+/*
+ * 折叠后这一项要多让出底部空间：图标是按内容盒居中的，
+ * 不给下边距的话 beta 会正好压在图标下沿上（实测重叠 2px）。
+ */
+.sidebar.is-collapsed .sidebar__item:has(.sidebar__beta) {
+  padding-bottom: 9px;
 }
 
 /* 底栏与上面的导航列表之间不画分割线：两者本来就在同一块面板里，

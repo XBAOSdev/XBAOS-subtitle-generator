@@ -205,6 +205,14 @@ export function fromProjectText(text: string): ParseResult {
     return { ok: false, error: '不是有效的项目文件（内容为空）' }
   }
   const r = raw as Record<string, unknown>
+  /*
+   * 纪要工程也是 `.xbsgp`（同一个外壳，kind 为 meeting），但它的数据模型
+   * 完全不同：没有子项目列表，音频在项目目录里。双击它落到这里时给一句
+   * 指路的错误，比「缺少子项目列表」有用。
+   */
+  if (r.kind === 'meeting') {
+    return { ok: false, error: '这是实时纪要的项目，请在侧栏「实时纪要」里打开' }
+  }
   if (r.magic !== 'xbsgp') {
     return { ok: false, error: '不是本软件的项目文件' }
   }

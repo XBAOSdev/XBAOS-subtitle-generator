@@ -14,6 +14,7 @@ export default {
      * 「预览与编辑」把它的重心说成了「预览」。统一叫「字幕工作台」。
      */
     editor: '字幕工作台',
+    notes: '实时纪要',
     models: '模型',
     settings: '设置',
     about: '关于',
@@ -22,6 +23,7 @@ export default {
   view: {
     home: '导入音频',
     editor: '字幕工作台',
+    notes: '实时纪要',
     models: '模型管理',
     settings: '设置',
     about: '关于本软件',

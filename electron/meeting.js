@@ -1,0 +1,352 @@
+/**
+ * 实时纪要的目录与文件操作。
+ *
+ * 一个目录 = 一个纪要项目。目录里三样东西：`project.xbsgp`（工程，明文 JSON）、
+ * `audio/`（整段音频与录音分段）、`assets/`（批注图片）。
+ *
+ * 为什么不在安装目录：NSIS 更新会先跑旧卸载并 `RMDir /r $INSTDIR`，装在里面的
+ * 纪要会被整目录删掉。默认落在「文档」下，卸载不碰。
+ *
+ * 目录名与纪要名同步（方案 1.1 第 5 条）：改名要连目录一起改，所以这里的
+ * `rename` 不是改一个字段那么简单。
+ */
+
+import fs from 'node:fs/promises'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { app, clipboard, dialog, shell } from 'electron'
+import { concatWav } from './wav-export.js'
+
+const ROOT_FOLDER = '小包听幕'
+const NOTES_FOLDER = '纪要'
+const DOC_NAME = 'project.xbsgp'
+const SETTINGS_NAME = 'meeting-settings.json'
+
+/** 图片白名单：与界面上的判定一致（SVG 不收，避免把脚本带进工程目录） */
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'])
+
+function settingsPath() {
+  return path.join(app.getPath('userData'), SETTINGS_NAME)
+}
+
+function readSettings() {
+  try {
+    const raw = readFileSync(settingsPath(), 'utf8')
+    const parsed = JSON.parse(raw)
+    return typeof parsed === 'object' && parsed ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+async function writeSettings(next) {
+  const file = settingsPath()
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, JSON.stringify(next, null, 2), 'utf8')
+}
+
+/** 默认根目录：`文档\小包听幕\纪要` */
+export function defaultRoot() {
+  return path.join(app.getPath('documents'), ROOT_FOLDER, NOTES_FOLDER)
+}
+
+export function currentRoot() {
+  const settings = readSettings()
+  const custom = typeof settings.root === 'string' ? settings.root.trim() : ''
+  return custom || defaultRoot()
+}
+
+export async function getRoot() {
+  return { root: currentRoot(), defaultRoot: defaultRoot() }
+}
+
+export async function setRoot(dir) {
+  const next = typeof dir === 'string' ? dir.trim() : ''
+  const settings = readSettings()
+  if (!next) {
+    delete settings.root
+    await writeSettings(settings)
+    return { ok: true, root: defaultRoot() }
+  }
+  // 真写一个探针文件验证可写，别等用户录完一小时才发现在这里失败
+  await fs.mkdir(next, { recursive: true })
+  const probe = path.join(next, `.probe-${process.pid}`)
+  await fs.writeFile(probe, 'ok', 'utf8')
+  await fs.unlink(probe).catch(() => {})
+  settings.root = next
+  await writeSettings(settings)
+  return { ok: true, root: next }
+}
+
+/** 目录名要能直接做文件夹名：去掉 Windows 不允许的字符 */
+export function sanitizeName(input) {
+  const base = String(input ?? '')
+    .replace(/[\\/:*?"<>|\r\n\t]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '')
+  return base.slice(0, 80) || '未命名纪要'
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0')
+}
+
+function stampName(date = new Date()) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}-${pad2(date.getMinutes())} 纪要`
+}
+
+/** 目录名去重：`名字 2`、`名字 3`… */
+async function uniqueDir(root, name) {
+  let candidate = path.join(root, name)
+  let n = 2
+  while (existsSync(candidate)) {
+    candidate = path.join(root, `${name} ${n}`)
+    n += 1
+    if (n > 999) throw new Error('同名纪要过多，请换一个名字')
+  }
+  return candidate
+}
+
+/** 项目 id 就是目录名。任何带分隔符的输入都要挡掉，避免写到根目录之外 */
+function dirOf(id) {
+  const name = String(id ?? '')
+  if (!name || name !== path.basename(name) || name === '.' || name === '..') {
+    throw new Error('纪要标识无效')
+  }
+  const root = currentRoot()
+  const dir = path.join(root, name)
+  if (!path.resolve(dir).startsWith(path.resolve(root) + path.sep)) {
+    throw new Error('纪要路径越界')
+  }
+  return dir
+}
+
+function readDocFile(dir) {
+  const file = path.join(dir, DOC_NAME)
+  const raw = readFileSync(file, 'utf8')
+  const doc = JSON.parse(raw)
+  if (!doc || doc.kind !== 'meeting') throw new Error('不是纪要工程')
+  return doc
+}
+
+/** 原子写：先写临时文件再 rename，断电时不会留下半个 JSON */
+async function writeDocFile(dir, doc) {
+  const target = path.join(dir, DOC_NAME)
+  const tmp = `${target}.tmp-${process.pid}`
+  const text = JSON.stringify(doc, null, 2)
+  await fs.writeFile(tmp, text, 'utf8')
+  if (existsSync(target)) await fs.copyFile(target, `${target}.bak`).catch(() => {})
+  await fs.rename(tmp, target)
+}
+
+/** 列表用的摘要。不返回音频与完整段落，避免一次读进几百 MB */
+function summaryOf(dir, id) {
+  const doc = readDocFile(dir)
+  const notes = Array.isArray(doc.notes) ? doc.notes : []
+  const segments = Array.isArray(doc.segments) ? doc.segments : []
+  const speakers = new Set(segments.map((s) => Number(s.speaker) || 0))
+  const chunks = Array.isArray(doc.chunks) ? doc.chunks : []
+  return {
+    id,
+    dir,
+    name: typeof doc.name === 'string' && doc.name ? doc.name : id,
+    recordedAt: Number(doc.recordedAt) || statSync(path.join(dir, DOC_NAME)).mtimeMs,
+    durationSec: Number(doc.durationSec) || 0,
+    segments: segments.length,
+    speakers: speakers.size,
+    notes: notes.length,
+    chunks: chunks.length,
+    state: doc.state === 'recording' ? 'recording' : 'closed',
+    hasAudio: Boolean(doc.audio && existsSync(path.join(dir, doc.audio))),
+  }
+}
+
+export async function listNotes() {
+  const root = currentRoot()
+  await fs.mkdir(root, { recursive: true })
+  const entries = await fs.readdir(root, { withFileTypes: true })
+  const rows = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    const dir = path.join(root, entry.name)
+    if (!existsSync(path.join(dir, DOC_NAME))) continue
+    try {
+      rows.push(summaryOf(dir, entry.name))
+    } catch {
+      // 半个文件（断电时正好在写）不该让整个列表打不开
+    }
+  }
+  rows.sort((a, b) => b.recordedAt - a.recordedAt)
+  return { root, rows }
+}
+
+export async function createNote({ name, source } = {}) {
+  const root = currentRoot()
+  await fs.mkdir(root, { recursive: true })
+  const title = sanitizeName(name || stampName())
+  const dir = await uniqueDir(root, title)
+  await fs.mkdir(path.join(dir, 'audio'), { recursive: true })
+  await fs.mkdir(path.join(dir, 'assets'), { recursive: true })
+
+  const now = Date.now()
+  const doc = {
+    format: 'xbsgp',
+    version: 2,
+    kind: 'meeting',
+    name: path.basename(dir),
+    recordedAt: now,
+    durationSec: 0,
+    source: source === 'mic' || source === 'system' ? source : 'mix',
+    state: 'recording',
+    audio: '',
+    chunks: [],
+    segments: [],
+    speakerTurns: [],
+    paragraph: { maxChars: 90 },
+    notes: [],
+    summary: '',
+    speakers: { mapping: {} },
+  }
+  await writeDocFile(dir, doc)
+  return { id: path.basename(dir), dir, doc }
+}
+
+export async function readNote(id) {
+  const dir = dirOf(id)
+  return { id, dir, doc: readDocFile(dir) }
+}
+
+export async function writeNote(id, doc) {
+  const dir = dirOf(id)
+  if (!doc || doc.kind !== 'meeting') throw new Error('纪要内容无效')
+  await writeDocFile(dir, doc)
+  return { ok: true }
+}
+
+/** 分段落盘。data 是 Uint8Array（preload 收到 ArrayBuffer 后转交） */
+export async function saveChunk(id, index, data) {
+  const dir = dirOf(id)
+  const n = Math.max(1, Math.floor(Number(index) || 1))
+  const rel = `audio/chunk-${String(n).padStart(4, '0')}.wav`
+  const target = path.join(dir, rel)
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  await fs.writeFile(target, Buffer.from(data))
+  return { rel, bytes: statSync(target).size }
+}
+
+/**
+ * 拼整段并清分段。
+ *
+ * 顺序不能换：先拼成功再删原始分段。反过来的话，拼接一旦失败，整场录音就没了。
+ */
+export async function mergeChunks(id, files) {
+  const dir = dirOf(id)
+  const list = (Array.isArray(files) ? files : [])
+    .map((rel) => path.join(dir, String(rel)))
+    .filter((p) => existsSync(p))
+  if (!list.length) throw new Error('没有可拼接的录音分段')
+
+  const out = path.join(dir, 'audio', 'full.wav')
+  const result = concatWav(list, out)
+  for (const file of list) {
+    await fs.unlink(file).catch(() => {})
+  }
+  return { audio: 'audio/full.wav', seconds: result.seconds, bytes: result.bytes }
+}
+
+export async function saveAsset(id, data, ext) {
+  const dir = dirOf(id)
+  const suffix = String(ext || 'png').toLowerCase()
+  if (!IMAGE_EXT.has(suffix)) throw new Error('不支持这种图片格式')
+  const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  const rel = `assets/note-${stamp}.${suffix}`
+  const target = path.join(dir, rel)
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  await fs.writeFile(target, Buffer.from(data))
+  return { rel, bytes: statSync(target).size }
+}
+
+export async function readAsset(id, rel) {
+  const dir = dirOf(id)
+  const target = path.join(dir, String(rel))
+  if (!path.resolve(target).startsWith(path.resolve(dir) + path.sep)) {
+    throw new Error('图片路径越界')
+  }
+  const ext = path.extname(target).slice(1).toLowerCase()
+  // 读取端与写入端用同一份白名单：否则可以借这条通道把工程目录里的任意文件读成 data URL
+  if (!IMAGE_EXT.has(ext)) throw new Error('不支持这种图片格式')
+  const buf = await fs.readFile(target)
+  const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`
+  return `data:${mime};base64,${buf.toString('base64')}`
+}
+
+export async function removeNote(id) {
+  const dir = dirOf(id)
+  await shell.trashItem(dir)
+  return { ok: true }
+}
+
+export async function renameNote(id, name) {
+  const dir = dirOf(id)
+  const title = sanitizeName(name)
+  const current = path.basename(dir)
+  if (title === current) {
+    const doc = readDocFile(dir)
+    doc.name = title
+    await writeDocFile(dir, doc)
+    return { id: current }
+  }
+  const root = currentRoot()
+  const next = await uniqueDir(root, title)
+  await fs.rename(dir, next)
+  const nextId = path.basename(next)
+  const doc = readDocFile(next)
+  doc.name = nextId
+  await writeDocFile(next, doc)
+  return { id: nextId }
+}
+
+export async function revealNote(id) {
+  const dir = dirOf(id)
+  shell.showItemInFolder(path.join(dir, DOC_NAME))
+  return { ok: true }
+}
+
+/** 读剪贴板里的图片。空剪贴板返回 null，由界面给一句明确提示 */
+export function readClipboardImage() {
+  const image = clipboard.readImage()
+  if (!image || image.isEmpty()) return null
+  const size = image.getSize()
+  return {
+    bytes: image.toPNG(),
+    width: size.width,
+    height: size.height,
+  }
+}
+
+/**
+ * 保存导出的报告。
+ *
+ * 由主进程弹保存框：渲染进程在 file:// 下既拿不到真实路径，也不该自己写盘。
+ */
+export async function saveReport({ name, data } = {}) {
+  const suggested = sanitizeName(name || '纪要').replace(/[\\/]/g, '-')
+  const result = await dialog.showSaveDialog({
+    title: '导出报告',
+    defaultPath: path.join(app.getPath('documents'), `${suggested}.docx`),
+    filters: [{ name: 'Word 文档', extensions: ['docx'] }],
+  })
+  if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+  await fs.writeFile(result.filePath, Buffer.from(data))
+  return { ok: true, path: result.filePath }
+}
+
+/** 打开保存目录（列表页「保存位置」旁的小动作） */
+export async function openRoot() {
+  const root = currentRoot()
+  await fs.mkdir(root, { recursive: true })
+  const error = await shell.openPath(root)
+  if (error) throw new Error(error)
+  return { ok: true }
+}
