@@ -7188,6 +7188,60 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     /keys: \['←', '→'\]/.test(readSource('src/views/SettingsView.vue')),
     '能用的快捷键没写进一览，用户只能自己试出来',
   )
+
+  /* ---- 多选与工具作用范围（2026-11-25） ---- */
+  const tableSrc = readSource('src/components/SubtitleTable.vue')
+  check(
+    '文字格上的修饰键点击改为选中',
+    /function onCellClick\(event: MouseEvent, id: string, slot: string\)/.test(tableSrc) &&
+      /if \(event\.shiftKey \|\| event\.ctrlKey \|\| event\.metaKey\)[\s\S]{0,120}onRowClick\(event, id\)/.test(
+        tableSrc,
+      ) &&
+      !/@click\.stop="beginEdit\(/.test(tableSrc),
+    '文本格把点击整个吃掉去进编辑，用户按 Windows 的习惯 Shift 点正文永远拼不出区间',
+  )
+  check(
+    '区间选择按整份拼接视图取下标',
+    /function select\(id: string, mode: 'replace' \| 'toggle' \| 'range' = 'replace', allIds: string\[\] = \[\]\)/.test(
+      readSource('src/stores/editor.ts'),
+    ) && /editor\.select\(id, mode, allIds\.value\)/.test(tableSrc),
+    '按单文件取下标时，区间会在子项目边界处断掉',
+  )
+
+  const toolSrc = readSource('src/components/ToolPanel.vue')
+  check(
+    '工具按选中项生效',
+    /const scope = computed<\{ ids: Set<string> \| null; label: string \}>/.test(toolSrc) &&
+      /function inScope\(id: string\): boolean/.test(toolSrc) &&
+      (toolSrc.match(/inScope\(/g) ?? []).length >= 5,
+    '一律改整份字幕时，用户选了一批再点工具，改的却是不相干的那些',
+  )
+  check(
+    '工具执行后选中改动的条目',
+    /function runTool\(label: string, mutate: \(\) => void\): boolean/.test(toolSrc) &&
+      /const touched = file\.segments\.filter\(\(s\) => before\.get\(s\.id\) !== stamp\(s\)\)/.test(
+        toolSrc,
+      ) &&
+      /editor\.setSelection\(touched\)/.test(toolSrc),
+    '改完只弹一句提示，用户还得自己在表里找改了哪几行',
+  )
+
+  const projStoreSrc = readSource('src/stores/project.ts')
+  const reorderDraftsBody =
+    (projStoreSrc.match(/function reorderDrafts\(from: number, to: number\): void \{[\s\S]*?\n  \}/) ??
+      [''])[0]
+  check(
+    '项目条可拖动排序',
+    reorderDraftsBody.length > 0 &&
+      /function onDraftDragStart\(event: DragEvent, id: string\)/.test(treeSrc) &&
+      /function barDropClass\(row: Row, index: number, total: number\)/.test(treeSrc),
+    '侧栏项目的上下顺序只能靠关闭再打开来调，等于没有',
+  )
+  check(
+    '项目排序不落盘、不置脏',
+    reorderDraftsBody.includes('drafts.value') && !reorderDraftsBody.includes('markDirty'),
+    '纯展示顺序一置脏，关项目时就会冒出「要不要保存」',
+  )
 }
 
 console.log(`\n通过 ${pass}，失败 ${fail}`)

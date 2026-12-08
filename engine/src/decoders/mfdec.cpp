@@ -79,22 +79,56 @@ struct ComScope {
     bool usable() const { return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE; }
 };
 
-/** 把 HRESULT 翻成人话。区分「没有解码器」和「文件坏了」，前者要给出可操作的建议。 */
-std::string mfErrorText(HRESULT hr, const char *stage) {
+/**
+ * 把 wFormatTag 翻成编码名。
+ *
+ * 失败时先告诉用户「这条音轨是什么」，他才能判断该换文件还是该装东西。
+ * 早先的文案让用户自己在 DTS / Opus / xHE-AAC / 缺媒体功能包之间猜，等于没报。
+ */
+const char *codecLabel(const GUID &sub) {
+    switch (sub.Data1) {
+    case 0x0001: return "PCM";
+    case 0x0003: return "浮点 PCM";
+    case 0x0055: return "MP3";
+    case 0x0161: return "WMA";
+    case 0x1610: return "AAC";
+    case 0x2000: return "AC-3";
+    case 0x2001: return "E-AC-3";
+    case 0x0008: return "DTS";
+    case 0xF1AC: return "FLAC";
+    case 0x6C61: return "ALAC";
+    case 0x704F: return "Opus";
+    case 0x0676: return "Vorbis";
+    default: return nullptr;
+    }
+}
+
+/**
+ * 把 HRESULT 翻成人话。
+ *
+ * codec 可以为空：拿不到原生类型时不说编码，句子仍然成立。
+ * 缺解码器这一条给出唯一确定可行的出路 —— 转成 WAV 或 MP3，
+ * 这两个由引擎自带解码器处理，与系统装了什么无关。
+ */
+std::string mfErrorText(HRESULT hr, const char *stage, const GUID *codec = nullptr) {
     char code[16] = {0};
     std::snprintf(code, sizeof(code), "0x%08X", (unsigned)hr);
+
+    std::string track;
+    if (codec) {
+        if (const char *name = codecLabel(*codec))
+            track = std::string("这条音轨的编码是 ") + name + "。";
+    }
+
     switch (hr) {
     case MF_E_TOPO_CODEC_NOT_FOUND:
+        return "Windows 没有这条音轨的解码器。" + track + "可以转成 WAV 或 MP3 后再导入。";
     case MF_E_UNSUPPORTED_BYTESTREAM_TYPE:
+        return "系统无法解析这个文件的容器。" + track;
     case MF_E_INVALIDMEDIATYPE:
-        // 两条最常见成因：音轨用了系统没有实现的编码（DTS、Opus、xHE-AAC 等），
-        // 或者系统媒体功能被裁掉（Windows N 版 / 精简镜像）。
-        // 这里不能替用户猜是哪一条 —— 只能把两个可能都摆出来。
-        return std::string("系统的解码器解不了这条音轨（") + stage + "，错误码 " + code +
-               "）。可能是音轨编码系统没有内置（如 DTS、Opus、xHE-AAC），"
-               "也可能是系统缺少「媒体功能包」（Windows N 版）。";
+        return "系统解码器不接受这条音轨的输出格式。" + track;
     default:
-        return std::string("系统解码器失败（") + stage + "，错误码 " + code + "）。";
+        return std::string("解码失败，") + stage + "，错误码 " + code + "。" + track;
     }
 }
 
@@ -181,7 +215,14 @@ bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
     reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     hr = reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
     if (FAILED(hr)) {
-        err = "该文件没有音频轨。";
+        /*
+         * 两种情形都会走到这里：文件里确实只有视频，或者音轨的编码标识系统不认识 ——
+         * 后者 MF 会把整条轨道丢掉（实测返回 0xC00D36B3 MF_E_INVALIDTYPE），
+         * 在选流这一步就失败，根本到不了后面的协商。两者在这一层分不出来，
+         * 文案同时覆盖，并给出确定可行的出路。
+         */
+        err = "这个文件没有可用的音频轨。若原文件带声音，说明音轨编码不受支持。"
+              "可以转成 WAV 或 MP3 后再导入。";
         return false;
     }
 
@@ -202,13 +243,41 @@ bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
                                           mt.Get());
     };
 
-    hr = requestType(MFAudioFormat_Float, 0);
-    if (FAILED(hr)) hr = requestType(MFAudioFormat_PCM, 16);
-    if (FAILED(hr)) hr = reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-                                                     nullptr, nullptr);
-    if (FAILED(hr)) {
-        err = mfErrorText(hr, "协商输出格式");
-        return false;
+    /*
+     * 先记下原生类型：失败时要告诉用户这条音轨是什么编码。
+     * GetNativeMediaType 只读解封装层的描述，不涉及解码器，因此不影响后面的协商。
+     */
+    GUID nativeSub = GUID_NULL;
+    bool hasNativeSub = false;
+    {
+        ComPtr<IMFMediaType> nativeType;
+        if (SUCCEEDED(reader->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
+                                                 &nativeType)) &&
+            nativeType) {
+            hasNativeSub = SUCCEEDED(nativeType->GetGUID(MF_MT_SUBTYPE, &nativeSub));
+        }
+    }
+
+    /*
+     * 两次尝试，各自的结果都留着。
+     *
+     * 早先这里还有第三层「传 NULL 让解码器自己选」：SetCurrentMediaType 的 pMediaType
+     * 不接受 NULL，该调用必然返回 E_INVALIDARG，既不可能成功，又会把前两次的真实原因
+     * 覆盖成 0x80070057 —— 用户看到的「协商输出格式失败」就是这么来的。已删除。
+     *
+     * 缺解码器比「格式被拒」更具体，两者都失败时优先报前者。
+     */
+    const HRESULT hrFloat = requestType(MFAudioFormat_Float, 0);
+    if (FAILED(hrFloat)) {
+        const HRESULT hrPcm = requestType(MFAudioFormat_PCM, 16);
+        if (FAILED(hrPcm)) {
+            const HRESULT cause =
+                (hrFloat == MF_E_TOPO_CODEC_NOT_FOUND || hrPcm == MF_E_TOPO_CODEC_NOT_FOUND)
+                    ? MF_E_TOPO_CODEC_NOT_FOUND
+                    : hrPcm;
+            err = mfErrorText(cause, "协商输出格式", hasNativeSub ? &nativeSub : nullptr);
+            return false;
+        }
     }
 
     auto readOutputFormat = [&](GUID &subtype, UINT32 &bits, UINT32 &rate, UINT32 &channels) {
@@ -247,6 +316,19 @@ bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
             return false;
         }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+        /*
+         * 流内部出错时，ReadSample 可能仍返回 S_OK，只把这一位置位、且不给样本。
+         * 没有这一段，下面的 `if (!sample) continue` 会带着同一组状态回到循环开头，
+         * 界面表现为「识别中」永远不动。
+         */
+        if (flags & MF_SOURCE_READERF_ERROR) {
+            err = "解码中途出错，已停止。";
+            if (hasNativeSub) {
+                if (const char *name = codecLabel(nativeSub))
+                    err += std::string("这条音轨的编码是 ") + name + "。";
+            }
+            return false;
+        }
         // 解码中途换格式（极少数流会在中途切声道配置）：重新读一次输出格式
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
             if (!readOutputFormat(subtype, bits, rate, channels)) {
@@ -265,13 +347,14 @@ bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
         const bool ok = appendSamples(p, len, subtype, bits, interleaved);
         buffer->Unlock();
         if (!ok) {
-            err = "系统解码器给出了本软件不认识的采样格式";
+            err = std::string("系统解码器给出了本软件不认识的采样格式。位宽 ") +
+                  std::to_string((unsigned)bits) + " 位。";
             return false;
         }
     }
 
     if (interleaved.empty()) {
-        err = "解码结果为空（音轨长度为 0 或数据损坏）";
+        err = "解码结果为空。音轨长度为零或数据已损坏。";
         return false;
     }
     if (interleaved.size() % (size_t)channels != 0) {

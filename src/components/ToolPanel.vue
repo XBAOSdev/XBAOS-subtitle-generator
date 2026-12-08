@@ -85,6 +85,51 @@ watch(
 const activeFile = computed(() => project.viewFile)
 const disabled = computed(() => !activeFile.value)
 
+/**
+ * 作用范围。
+ *
+ * 这几个工具原先一律改整份字幕，而用户刚在表里选中了十几条再点工具 —— 期待
+ * 显然是对那几条生效。改了整份却只弹一句「已规范 37 条」，看上去就像工具不
+ * 听使唤。规则改成与常见编辑器一致：有选中就只做选中的，没有选中才做整份。
+ *
+ * 判定用的是「选中项里真的落在当前文件里的那些」：切了项目而选中集合还留着
+ * 上一个项目的 id 时不至于算错条数，也不会把整份误当成选中。
+ */
+const scope = computed<{ ids: Set<string> | null; label: string }>(() => {
+  const file = activeFile.value
+  if (!file) return { ids: null, label: '' }
+  const picked = new Set(editor.selectedIds)
+  if (picked.size === 0) return { ids: null, label: '整份字幕' }
+  const hit = file.segments.filter((s) => picked.has(s.id))
+  if (hit.length === 0) return { ids: null, label: '整份字幕' }
+  return { ids: new Set(hit.map((s) => s.id)), label: `选中的 ${hit.length} 条` }
+})
+
+/** 这一条在不在本次作用范围内 */
+function inScope(id: string): boolean {
+  const ids = scope.value.ids
+  return !ids || ids.has(id)
+}
+
+/**
+ * 跑一次批量工具，统一收口三件事：走历史、算出真正改动的条目、把它们选中。
+ *
+ * 改动按「id 加时间码加文本」的前后差异算，不靠各工具自己上报 —— 重新断行
+ * 会拆出新条目，让每个工具各自维护一份「改了几条」的计数最容易漏。
+ * 选中实际改动的条目，用户点完就能在表里看见改了哪几行，不必去正文里找。
+ */
+function runTool(label: string, mutate: () => void): boolean {
+  const file = activeFile.value
+  if (!file) return false
+  const stamp = (s: SubtitleSegment): string => `${s.start}|${s.end}|${s.text}`
+  const before = new Map(file.segments.map((s) => [s.id, stamp(s)]))
+  const applied = history.commitIfChanged(file.id, () => file.segments, label, mutate)
+  if (!applied) return false
+  const touched = file.segments.filter((s) => before.get(s.id) !== stamp(s)).map((s) => s.id)
+  if (touched.length > 0) editor.setSelection(touched)
+  return true
+}
+
 /*
  * 撤销 / 重做不在这里。
  *
@@ -128,18 +173,24 @@ function applyOffset(): void {
   // 会改字幕条目的地方都必须走 history，撤回才完整。这几个工具以前是直接
   // 改数据，撤回栈里根本没有它们 —— 用户按 Ctrl+Z 会跳过这一步撤到更早的
   // 操作，看起来就像「撤销撤错了位置」。
-  const applied = history.commitIfChanged(file.id, () => file.segments, '整体偏移', () => {
-    file.segments = file.segments.map((segment) => ({
-      ...segment,
-      start: Math.max(0, Number((segment.start + delta).toFixed(3))),
-      end: Math.max(0, Number((segment.end + delta).toFixed(3))),
-    }))
+  const applied = runTool('整体偏移', () => {
+    file.segments = file.segments.map((segment) =>
+      inScope(segment.id)
+        ? {
+            ...segment,
+            start: Math.max(0, Number((segment.start + delta).toFixed(3))),
+            end: Math.max(0, Number((segment.end + delta).toFixed(3))),
+          }
+        : segment,
+    )
   })
 
   ui.notify(
     applied ? 'success' : 'info',
-    applied ? `已整体偏移 ${delta > 0 ? '+' : ''}${delta.toFixed(2)} 秒` : '时间码没有变化',
-    file.name,
+    applied
+      ? `已偏移 ${delta > 0 ? '+' : ''}${delta.toFixed(2)} 秒`
+      : '时间码没有变化',
+    scope.value.label,
   )
   offsetOpen.value = false
 }
@@ -348,8 +399,9 @@ function applyDictReplace(): void {
   }
 
   let changed = 0
-  history.commitIfChanged(file.id, () => file.segments, '词表替换', () => {
+  const applied = runTool('词表替换', () => {
     file.segments = file.segments.map((segment) => {
+      if (!inScope(segment.id)) return segment
       const next = applyReplaceRules(segment.text, rules)
       if (next === segment.text) return segment
       changed += 1
@@ -360,9 +412,9 @@ function applyDictReplace(): void {
   })
 
   ui.notify(
-    changed > 0 ? 'success' : 'info',
-    changed > 0 ? `已按词表纠正 ${changed} 条字幕` : '没有命中词表里的词',
-    `词表共 ${rules.length} 条`,
+    applied ? 'success' : 'info',
+    applied ? `已按词表纠正 ${changed} 条字幕` : '没有命中词表里的词',
+    `${scope.value.label}，词表共 ${rules.length} 条`,
   )
 }
 
@@ -373,8 +425,9 @@ function normalizePunctuation(): void {
   if (!file) return
 
   let changed = 0
-  history.commitIfChanged(file.id, () => file.segments, '标点规范', () => {
+  const applied = runTool('标点规范', () => {
     file.segments = file.segments.map((segment) => {
+      if (!inScope(segment.id)) return segment
       if (!CJK.test(segment.text)) return segment
       const before = segment.text
       let text = segment.text
@@ -399,9 +452,9 @@ function normalizePunctuation(): void {
   })
 
   ui.notify(
-    changed > 0 ? 'success' : 'info',
-    changed > 0 ? `已规范 ${changed} 条字幕的标点` : '标点已规范',
-    file.name,
+    applied ? 'success' : 'info',
+    applied ? `已规范 ${changed} 条字幕的标点` : '标点已规范',
+    scope.value.label,
   )
 }
 
@@ -409,32 +462,51 @@ function rewrap(): void {
   const file = activeFile.value
   if (!file) return
 
-  /*
-   * 旧实现把放不下的文字**静默丢掉**（lines.length < maxLines 时截断循环），
-   * 用户反馈「点击后只会删除超出字幕长度范围的文字」。重做为与识别后处理
-   * 同一套逻辑：装得下折行、装不下按宽度占比拆成多条，一个字都不丢。
-   */
-  const result = applyLineWrap(file.segments, {
+  const spec = {
     maxCharsPerLine: settings.maxCharsPerLine,
     maxCharsPerLineEn: settings.maxCharsPerLineEn,
     maxLinesPerSegment: settings.maxLinesPerSegment,
     // 与识别后处理同一套词表，否则「重新断行」会退回按宽度硬切
     wrapWords: buildWrapWords(settings.lexiconIds, settings.promptTerms),
-  })
+  }
 
   let changed = 0
   let split = 0
-  history.commitIfChanged(file.id, () => file.segments, '重新断行', () => {
-    changed = result.rewrapped
-    split = result.splitCount
-    file.segments = result.segments
+  const applied = runTool('重新断行', () => {
+    /*
+     * 旧实现把放不下的文字**静默丢掉**（lines.length < maxLines 时截断循环），
+     * 用户反馈「点击后只会删除超出字幕长度范围的文字」。重做为与识别后处理
+     * 同一套逻辑：装得下折行、装不下按宽度占比拆成多条，一个字都不丢。
+     *
+     * 只处理选中项时逐条跑：`applyLineWrap` 是整批接口，拆出来的新条目要
+     * 原地插回，所以按原顺序重建一遍数组，没选中的条目原样带过去。
+     */
+    if (!scope.value.ids) {
+      const result = applyLineWrap(file.segments, spec)
+      changed = result.rewrapped
+      split = result.splitCount
+      file.segments = result.segments
+      return
+    }
+    const out: SubtitleSegment[] = []
+    for (const segment of file.segments) {
+      if (!inScope(segment.id)) {
+        out.push(segment)
+        continue
+      }
+      const one = applyLineWrap([segment], spec)
+      changed += one.rewrapped
+      split += one.splitCount
+      out.push(...one.segments)
+    }
+    file.segments = out
   })
 
   const detail = split > 0 ? `折行并拆分出 ${split} 条` : `每行 ${settings.maxCharsPerLine} 字`
   ui.notify(
-    changed > 0 ? 'success' : 'info',
-    changed > 0 ? '已按单行上限重新断行' : '当前换行已符合设置',
-    detail,
+    applied ? 'success' : 'info',
+    applied ? '已按单行上限重新断行' : '当前换行已符合设置',
+    `${scope.value.label}，${detail}`,
   )
 }
 </script>
@@ -444,6 +516,7 @@ function rewrap(): void {
     <div class="toolpanel__head">
       <span class="toolpanel__title">工具</span>
       <span v-if="disabled" class="toolpanel__note">先选择一个文件</span>
+      <span v-else class="toolpanel__scope">{{ scope.label }}</span>
     </div>
 
     <div class="toolpanel__grid">
@@ -595,6 +668,18 @@ function rewrap(): void {
 .toolpanel__note {
   font-size: 11px;
   color: var(--color-text-tertiary);
+}
+
+/*
+ * 作用范围。
+ *
+ * 它同时是一个提示和一个反馈：表里一选中，这里立刻变成「选中的 N 条」，
+ * 用户点工具之前就知道会改哪些。用主文字色的次级档而不是灰到底，是因为
+ * 这行是本区块唯一的范围说明，读不清等于没有。
+ */
+.toolpanel__scope {
+  font-size: 11px;
+  color: var(--color-text-secondary);
 }
 
 .toolpanel__grid {

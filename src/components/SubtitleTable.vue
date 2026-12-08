@@ -417,6 +417,41 @@ function onRowClick(event: MouseEvent, id: string): void {
   editor.select(id, mode, allIds.value)
 }
 
+/**
+ * 文本格上的点击。
+ *
+ * 文本格把点击整个吃掉去进编辑，于是「点一条、再 Shift 点另一条」这条区间
+ * 选择永远拼不出来 —— 用户按 Windows 的习惯去点字幕正文，结果只是又进了
+ * 编辑态，看上去就像根本没有多选。带修饰键时这里让位给行选中，其余情况
+ * 照旧进编辑（`beginEdit` 内部本来就会把这一条设成唯一选中）。
+ */
+function onCellClick(event: MouseEvent, id: string, slot: string): void {
+  if (event.shiftKey || event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    onRowClick(event, id)
+    return
+  }
+  void beginEdit(id, slot, event)
+}
+
+/**
+ * 按住修饰键时不许浏览器开始「选文字」。
+ *
+ * 字幕正文是全表唯一 `user-select: text` 的地方（用户真的会把字幕拷出去），
+ * 于是 Shift 点第二条时浏览器先按自己的规则把两行之间的文字整段选亮，看起来
+ * 像整片字幕被反白，而行选中只是背景变了一点 —— 两套高亮叠在一起，用户以为
+ * 选错了。这里在 mousedown 阶段拦掉，只保留行选中。
+ *
+ * 正在编辑的输入框里不拦：那里 Shift 拖选是正常操作。
+ */
+function onRowMouseDown(event: MouseEvent): void {
+  if (!(event.shiftKey || event.ctrlKey || event.metaKey)) return
+  const target = event.target as HTMLElement | null
+  if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) return
+  event.preventDefault()
+  window.getSelection()?.removeAllRanges()
+}
+
 /* ------------------------------------------------------------ 讲话人 */
 
 /**
@@ -1293,6 +1328,7 @@ function onKeydown(event: KeyboardEvent): void {
             'is-marked': markSet.has(seg.id),
             'is-drop-target': dragOverIndex === index && dragFrom !== null && dragFrom !== index,
           }"
+          @mousedown="onRowMouseDown"
           @click="onRowClick($event, seg.id)"
           @contextmenu="openRowMenu($event, seg)"
           @dragover="onReorderOver($event, index)"
@@ -1363,9 +1399,9 @@ function onKeydown(event: KeyboardEvent): void {
               :title="
                 isStale(seg, SOURCE_SLOT)
                   ? '这段原文是分割时整段复制过来的，还没按时间码拆开'
-                  : '单击即可编辑'
+                  : '单击编辑，Shift 连选一段，Ctrl 逐个增选'
               "
-              @click.stop="beginEdit(seg.id, SOURCE_SLOT, $event)"
+              @click.stop="onCellClick($event, seg.id, SOURCE_SLOT)"
             >
               <textarea
                 v-if="editor.editingId === editKey(seg.id, SOURCE_SLOT)"
@@ -1392,9 +1428,9 @@ function onKeydown(event: KeyboardEvent): void {
               :title="
                 isStale(seg, trLang)
                   ? '这段译文是分割时整段复制过来的，还没按时间码拆开'
-                  : '单击即可编辑译文'
+                  : '单击编辑译文，Shift 连选一段，Ctrl 逐个增选'
               "
-              @click.stop="beginEdit(seg.id, trLang, $event)"
+              @click.stop="onCellClick($event, seg.id, trLang)"
             >
               <textarea
                 v-if="editor.editingId === editKey(seg.id, trLang)"

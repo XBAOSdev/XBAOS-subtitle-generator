@@ -8205,6 +8205,190 @@ const scenarios = {
     await shot(cdp, 'notice-center.png')
   },
 
+  /**
+   * 表格里的多选。
+   *
+   * 守的是「按 Windows 的习惯能选出一段」：点正文会进编辑，修饰键点在正文上
+   * 必须让位给选中 —— 否则用户按 Shift 点第二条，只会又进一次编辑，看上去
+   * 就像根本没有多选。区间要能跨过子项目分界（合并视图里那只是一条视觉分隔）。
+   */
+  async 'table-multi-select'(cdp) {
+    await goto(cdp, BASE + '/?demo=1&view=editor')
+    await sleep(400)
+
+    const state = () =>
+      cdp.evaluate(`(() => {
+        const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
+        const editor = pinia.get('editor')
+        return {
+          ids: [...editor.selectedIds],
+          anchor: editor.anchorId,
+          editing: editor.editingId,
+          rows: document.querySelectorAll('.row[data-seg-id]').length,
+        }
+      })()`)
+
+    const clickRow = (index, mods = {}) => `(() => {
+      const rows = [...document.querySelectorAll('.row[data-seg-id]')]
+      const el = rows[${index}]
+      if (!el) return 'no-row'
+      el.dispatchEvent(new MouseEvent('click', {
+        bubbles: true, cancelable: true,
+        shiftKey: ${!!mods.shift}, ctrlKey: ${!!mods.ctrl},
+      }))
+      return el.dataset.segId
+    })()`
+
+    /** 点在正文上：文本格有自己的点击语义 */
+    const clickText = (index, mods = {}) => `(() => {
+      const rows = [...document.querySelectorAll('.row[data-seg-id]')]
+      const el = rows[${index}]?.querySelector('.cell--text .row__text')
+      if (!el) return 'no-text'
+      el.dispatchEvent(new MouseEvent('click', {
+        bubbles: true, cancelable: true,
+        shiftKey: ${!!mods.shift}, ctrlKey: ${!!mods.ctrl},
+      }))
+      return 'ok'
+    })()`
+
+    const anchorId = await cdp.evaluate(clickRow(2))
+    await cdp.evaluate(clickRow(6, { shift: true }))
+    const range = await state()
+    check(
+      'Shift 点一行选出一段',
+      range.ids.length === 5 && range.anchor === anchorId,
+      `选中 ${range.ids.length} 条，锚点 ${range.anchor}`,
+    )
+
+    await cdp.evaluate(clickRow(0, { shift: true }))
+    const back = await state()
+    check(
+      '锚点不随 Shift 点击移动',
+      back.ids.length === 3 && back.anchor === anchorId,
+      `选中 ${back.ids.length} 条，锚点 ${back.anchor}`,
+    )
+
+    await cdp.evaluate(clickRow(1, { ctrl: true }))
+    const toggled = await state()
+    check(
+      'Ctrl 点逐条增删',
+      toggled.ids.length === 2 && !toggled.ids.includes(back.ids[1]),
+      `剩 ${toggled.ids.length} 条`,
+    )
+
+    // 正文上的 Shift 点击：应该扩大选中，而不是进编辑
+    await cdp.evaluate(clickRow(2))
+    await cdp.evaluate(clickText(7, { shift: true }))
+    const viaText = await state()
+    check(
+      '正文上 Shift 点也走选中，不进编辑',
+      viaText.ids.length === 6 && viaText.editing === null,
+      `选中 ${viaText.ids.length} 条，editing=${viaText.editing}`,
+    )
+
+    // 跨子项目：从第 25 行选到第 32 行，中间隔着一条子项目分界
+    const crossing = await cdp.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.row[data-seg-id]')]
+      const seps = [...document.querySelectorAll('.subsep')]
+      if (rows.length < 34 || seps.length === 0) return null
+      const sepIndex = rows.findIndex((r) => r.compareDocumentPosition(seps[0]) & Node.DOCUMENT_POSITION_PRECEDING)
+      return { sepIndex, rows: rows.length }
+    })()`)
+    await cdp.evaluate(clickRow(25))
+    await cdp.evaluate(clickRow(32, { shift: true }))
+    const cross = await state()
+    check(
+      '区间能跨子项目分界',
+      cross.ids.length === 8,
+      `选中 ${cross.ids.length} 条，分界在 ${crossing?.sepIndex ?? '?'}`,
+    )
+    // 截图留在这里：再往下就要点进编辑，选中会被打回一条。
+    // 换一段落在可视区里的区间来截，跨分界那段的后半截在屏幕外，截不到。
+    await cdp.evaluate(clickRow(4))
+    await cdp.evaluate(clickRow(9, { shift: true }))
+    await sleep(300)
+    await shot(cdp, 'table-multi-select.png')
+
+    // 正文单击仍然进编辑
+    await cdp.evaluate(clickText(3))
+    await sleep(150)
+    const editing = await state()
+    check(
+      '正文单击仍然进编辑',
+      editing.editing !== null && editing.ids.length === 1,
+      `editing=${editing.editing}`,
+    )
+  },
+
+  /**
+   * 项目条的上下排序。
+   *
+   * 拖的是项目条本身，不是往里塞子项目。顺序只影响侧栏展示：活动项目、
+   * 各自的文件与字幕都不能跟着串位。
+   */
+  async 'draft-reorder'(cdp) {
+    await goto(cdp, BASE + '/?demo=1&view=editor')
+    await sleep(400)
+
+    const read = () =>
+      cdp.evaluate(`(() => {
+        const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
+        const project = pinia.get('project')
+        return {
+          ids: project.drafts.map((d) => d.id),
+          active: project.activeDraftId,
+          bars: [...document.querySelectorAll('.filetree__proj')].length,
+          firstItem: project.drafts[0]?.files[0]?.id ?? null,
+        }
+      })()`)
+
+    const before = await read()
+    await cdp.evaluate(`(() => {
+      const btn = [...document.querySelectorAll('button')].find((b) => b.title === '新建项目')
+      btn?.click()
+      return 'ok'
+    })()`)
+    await sleep(300)
+    const created = await read()
+    check(
+      '新建项目出现在列表末尾',
+      created.ids.length === before.ids.length + 1 && created.bars === created.ids.length,
+      `${before.ids.length} → ${created.ids.length} 条`,
+    )
+
+    const dragResult = await cdp.evaluate(`(() => {
+      const bars = [...document.querySelectorAll('.filetree__proj')]
+      if (bars.length < 2) return 'need-two'
+      const from = bars[bars.length - 1]
+      const to = bars[0]
+      from.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      const dt = new DataTransfer()
+      from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }))
+      const rect = to.getBoundingClientRect()
+      to.dispatchEvent(new DragEvent('dragover', {
+        bubbles: true, cancelable: true, dataTransfer: dt, clientY: rect.top + 2,
+      }))
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+      return 'ok'
+    })()`)
+    await sleep(300)
+    const after = await read()
+
+    check(
+      '拖到另一条项目上就换了位置',
+      dragResult === 'ok' &&
+        after.ids[0] === created.ids[created.ids.length - 1] &&
+        after.ids.length === created.ids.length,
+      `${created.ids.join(',')} → ${after.ids.join(',')}`,
+    )
+    check(
+      '排序不动活动项目与文件',
+      after.active === created.active && after.firstItem === null,
+      `active=${after.active}`,
+    )
+    await shot(cdp, 'draft-reorder.png')
+  },
+
 }
 
 /* ---------------------------------------------------------------------- main */

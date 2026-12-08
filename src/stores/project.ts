@@ -1451,6 +1451,24 @@ export const useProjectStore = defineStore('project', () => {
     onQueueChanged()
   }
 
+  /**
+   * 调整项目在列表里的上下顺序。
+   *
+   * 只动 `drafts` 这一个数组的顺序，不写盘、不置脏、也不碰任何字幕数据：
+   * 项目的身份、内容、落盘路径全挂在各自的 id 上，谁先谁后不影响任何一处
+   * 查找；合并视图拼的是**活动项目内部**的子项目，与项目之间的先后无关。
+   *
+   * 代价说清楚：顺序不落盘，下次启动按自动草稿的索引顺序重新排。用户要的
+   * 就是临时展示顺序，不为此在工程文件里加字段。
+   */
+  function reorderDrafts(from: number, to: number): void {
+    if (from === to || from < 0 || to < 0) return
+    const list = drafts.value
+    if (from >= list.length || to >= list.length) return
+    const [moved] = list.splice(from, 1)
+    list.splice(to, 0, moved)
+  }
+
   /* ------------------------------------------- 编辑：三处「直接写下标」的出口 */
 
   /**
@@ -4274,6 +4292,7 @@ const MIME_BY_EXT: Record<string, string> = {
     removeItem,
     reorder,
     reorderIntake,
+    reorderDrafts,
     landReadySubtitles,
     drafts,
     activeDraftId,

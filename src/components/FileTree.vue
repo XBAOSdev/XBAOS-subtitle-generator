@@ -337,6 +337,16 @@ const dropAt = ref<{ draftId: string; index: number } | null>(null)
 const dropOnNew = ref(false)
 
 /**
+ * 项目条的拖动。
+ *
+ * 与「拖子项目行」是两套状态，互斥：拖的是纸条时 `drag` 为空，拖的是子项目
+ * 时 `dragDraft` 为空。两边共用一个 `onDrop`，进去先看是哪一种。
+ */
+const dragDraft = ref<string | null>(null)
+/** 插到第几个项目之前；等于项目数表示插到末尾 */
+const dropDraftAt = ref<number | null>(null)
+
+/**
  * 拖拽只在「真的要拖这一行」时才武装。
  *
  * `<li>` 上常开 `draggable` 时，其内部 `<input>` 的拖选会被浏览器解读成拖行 ——
@@ -388,6 +398,11 @@ function onRowDragOver(event: DragEvent, row: Row, index: number): void {
 
 /** 落在项目条上：追加到那个项目的末尾（折叠着也能放，2.5 第 1 条） */
 function onBarDragOver(event: DragEvent, row: Row): void {
+  // 拖的是项目条：这条路径归项目排序，不再当「放进来一个子项目」
+  if (dragDraft.value) {
+    onDraftDragOver(event, row)
+    return
+  }
   if (!drag.value) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
@@ -398,9 +413,22 @@ function onBarDragOver(event: DragEvent, row: Row): void {
 function onDrop(event: DragEvent): void {
   const src = drag.value
   const at = dropAt.value
+  const draftId = dragDraft.value
+  const draftAt = dropDraftAt.value
   event.preventDefault()
   event.stopPropagation()
   cleanupDrag()
+
+  if (draftId) {
+    if (draftAt === null) return
+    const from = project.drafts.findIndex((d) => d.id === draftId)
+    if (from < 0) return
+    // 落点记的是「插到第几个之前」：把自己摘走之后，后面那些都要前移一位
+    const to = draftAt > from ? draftAt - 1 : draftAt
+    if (to !== from) project.reorderDrafts(from, to)
+    return
+  }
+
   if (!src || !at) return
 
   if (src.draftId === at.draftId) {
@@ -444,6 +472,70 @@ function cleanupDrag(): void {
   drag.value = null
   dropAt.value = null
   dropOnNew.value = false
+  dragDraft.value = null
+  dropDraftAt.value = null
+}
+
+/**
+ * 项目条按需武装拖拽。
+ *
+ * 与子项目行同一套理由：`draggable` 常开时，条上的重命名输入框选字会被浏览器
+ * 当成拖整行。鼠标落在输入框或按钮上就不武装，落在名字或空白处才允许拖。
+ */
+function onBarPointerDown(ev: PointerEvent): void {
+  const bar = ev.currentTarget as HTMLElement | null
+  if (!bar) return
+  const t = ev.target as HTMLElement | null
+  const inField = t !== null && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')
+  const onButton = t !== null && !!t.closest('button')
+  // 搜索状态下显示的行是过滤后的子集，下标与 drafts 对不上，干脆不许拖
+  bar.draggable = !inField && !onButton && !project.recognizing && query.value.trim() === ''
+}
+
+function onBarPointerUp(ev: Event): void {
+  const bar = ev.currentTarget as HTMLElement | null
+  if (bar) bar.draggable = false
+}
+
+function onDraftDragStart(event: DragEvent, id: string): void {
+  if (project.recognizing) {
+    event.preventDefault()
+    return
+  }
+  dragDraft.value = id
+  dropDraftAt.value = null
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', id)
+  }
+}
+
+/** 项目条的上半区插到它之前，下半区插到它之后 */
+function onDraftDragOver(event: DragEvent, row: Row): void {
+  if (!dragDraft.value) return
+  // 拖回自己身上：清掉落点，免得停在半路上把上一条的落点当成这次的
+  if (dragDraft.value === row.id) {
+    dropDraftAt.value = null
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  const at = viewRows.value.findIndex((r) => r.id === row.id)
+  if (at < 0) return
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const after = event.clientY >= rect.top + rect.height / 2
+  dropDraftAt.value = at + (after ? 1 : 0)
+}
+
+/** 项目条的落点提示：线画在「插入位置」那一侧，拖到自己身上不动 */
+function barDropClass(row: Row, index: number, total: number): Record<string, boolean> {
+  const at = dropDraftAt.value
+  return {
+    'is-drop-before': at !== null && at === index && dragDraft.value !== row.id,
+    'is-drop-after': at !== null && at === total && index === total - 1,
+    'is-dragging': dragDraft.value === row.id,
+  }
 }
 
 function rowClass(row: Row, index: number): Record<string, boolean> {
@@ -551,12 +643,22 @@ function closeAll(): void {
         底部的新建 / 打开按钮留在这个容器外面的滚动区里，不参与动画。
       -->
       <TransitionGroup tag="div" name="fprow" class="filetree__groups">
-        <section v-for="row in viewRows" :key="row.id" class="filetree__group">
+        <section v-for="(row, rowIndex) in viewRows" :key="row.id" class="filetree__group">
         <!-- 项目条：箭头只管折叠，条本身是「切到这个项目」 -->
         <div
           class="filetree__proj"
-          :class="[{ 'is-active': row.active, 'is-selected': selDrafts.includes(row.id) }, barClass(row)]"
+          :class="[
+            { 'is-active': row.active, 'is-selected': selDrafts.includes(row.id) },
+            barClass(row),
+            barDropClass(row, rowIndex, viewRows.length),
+          ]"
           :title="row.name"
+          :draggable="false"
+          @pointerdown="onBarPointerDown"
+          @pointerup="onBarPointerUp"
+          @pointercancel="onBarPointerUp"
+          @dragstart="onDraftDragStart($event, row.id)"
+          @dragend="onBarPointerUp"
           @click="clickDraft(row, $event)"
           @contextmenu="onBarContext(row, $event)"
           @dragover="onBarDragOver($event, row)"
@@ -844,6 +946,7 @@ function closeAll(): void {
 }
 
 .filetree__proj {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -853,6 +956,31 @@ function closeAll(): void {
   border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px transparent;
   cursor: pointer;
+}
+
+/* 拖动项目条时的落点线，与子项目行同一套画法（伪元素，躲开不透明底） */
+.filetree__proj.is-drop-before::before,
+.filetree__proj.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+
+.filetree__proj.is-drop-before::before {
+  top: -3px;
+}
+
+.filetree__proj.is-drop-after::after {
+  bottom: -3px;
+}
+
+.filetree__proj.is-dragging {
+  opacity: 0.4;
 }
 
 .filetree__proj:hover {
