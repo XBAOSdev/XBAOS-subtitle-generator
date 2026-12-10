@@ -492,23 +492,34 @@ onBeforeUnmount(() => {
         </span>
         <span class="work__foot-note">
           {{ meeting.statusText }}
-          <template v-if="meeting.pending">　识别中 {{ meeting.pending }} 段</template>
-          <template v-else-if="meeting.chunkCount">　已落 {{ meeting.chunkCount }} 段</template>
+          <template v-if="meeting.diarizePercent !== null">　{{ meeting.diarizePercent }}%</template>
+          <template v-else-if="meeting.pending">　识别中 {{ meeting.pending }} 段</template>
+          <template v-else-if="meeting.chunkCount && meeting.phase !== 'finishing'">
+            　已落 {{ meeting.chunkCount }} 段
+          </template>
         </span>
         <span class="work__foot-gap" />
-        <button
-          class="btn"
-          type="button"
-          :disabled="meeting.phase === 'finishing'"
-          @click="togglePause"
-        >
-          <Icon :name="meeting.phase === 'paused' ? 'play' : 'pause'" :size="13" />
-          {{ meeting.phase === 'paused' ? '继续' : '暂停' }}
-        </button>
-        <button class="btn btn--primary" type="button" :disabled="meeting.phase === 'finishing'" @click="stopRecording">
-          <Icon name="stop" :size="12" />
-          终止
-        </button>
+        <template v-if="meeting.diarizePercent !== null">
+          <button class="btn" type="button" @click="meeting.abortDiarize()">
+            <Icon name="x" :size="12" />
+            中止区分
+          </button>
+        </template>
+        <template v-else>
+          <button
+            class="btn"
+            type="button"
+            :disabled="meeting.phase === 'finishing'"
+            @click="togglePause"
+          >
+            <Icon :name="meeting.phase === 'paused' ? 'play' : 'pause'" :size="13" />
+            {{ meeting.phase === 'paused' ? '继续' : '暂停' }}
+          </button>
+          <button class="btn btn--primary" type="button" :disabled="meeting.phase === 'finishing'" @click="stopRecording">
+            <Icon name="stop" :size="12" />
+            终止
+          </button>
+        </template>
       </template>
 
       <template v-else>

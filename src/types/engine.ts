@@ -179,9 +179,11 @@ export interface DiarizeOptions {
   numSpeakers?: number
   /**
    * 自动判断时的距离阈值。越大分出来的人越少。
-   * 不传时用主进程默认值（0.7，实测中文对话比 sherpa 默认的 0.5 准）。
+   * 不传时用引擎默认值 0.5 —— 实测偏松，调用方一般应当显式传 0.7。
    */
   threshold?: number
+  /** 短于这个秒数的静音不切开同一次发言 */
+  minDurationOff?: number
   threads?: number
 }
 
@@ -596,6 +598,9 @@ export interface XbaosBridge {
     /** 纪要的识别语言：zh / en / auto */
     getLanguage: () => Promise<{ language: string }>
     setLanguage: (language: string) => Promise<{ language: string }>
+    /** 预计讲话人数，0 表示自动 */
+    getSpeakers: () => Promise<{ speakers: number }>
+    setSpeakers: (count: number) => Promise<{ speakers: number }>
     /** 纪要根目录占用 */
     stats: () => Promise<{ bytes: number; files: number; rows: number }>
     openRoot: () => Promise<{ ok: boolean }>

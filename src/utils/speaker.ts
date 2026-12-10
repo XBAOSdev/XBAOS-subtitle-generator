@@ -17,6 +17,18 @@ import type { DiarizationSpan } from '@/types/engine'
 const MIN_OVERLAP_SEC = 0.13
 
 /**
+ * 离线聚类的合并阈值。
+ *
+ * 引擎默认 0.5，在真实会议音频上明显偏松：同一个人因为音量、语速、口型变化
+ * 被拆成好几个簇，两个人能分出五个。0.7 的代价是偶尔把两个音色接近的人并成
+ * 一个，那属于「看起来少了一个人」，比「凭空多出三个陌生人」可接受。
+ */
+export const DIARIZE_THRESHOLD = 0.7
+
+/** 片段间隔小于这个秒数视为「同一次说话」，不在这里切开 */
+export const DIARIZE_MIN_SILENCE = 0.7
+
+/**
  * 覆盖不到条目这个比例时，宁可沿用上一条的判定，也不硬套。
  *
  * 典型场景：两个字的一条字幕正好卡在两段之间，两边各盖住 0.1 秒 ——
@@ -101,6 +113,94 @@ export function assignSpeakers<T extends { start: number; end: number; speaker?:
   })
 
   return { segments: out, tagged, untouched, speakers: maxSpeaker + 1 }
+}
+
+/**
+ * 把「一句话都没说几句」的簇并回相邻的主簇。
+ *
+ * 聚类按声纹相似度分堆，不关心这一堆到底说了多久：一次咳嗽、一声椅子响、
+ * 半秒的呼吸都可能自成一簇。两个人开会分出五个，多出来的通常就是这类碎片。
+ *
+ * 保留条件取「占比够大」或「时长够长」，两者满足其一即可 —— 短会议里有人
+ * 只说了六秒也确实是一个人，不能按占比一刀切。被并掉的簇按时间距离认领
+ * 最近的主簇（投票用时长为权），因为说话是交替的，紧挨着的那位最可能就是他。
+ */
+export function pruneSpeakerClusters<T extends { start: number; end: number; speaker?: number }>(
+  segments: T[],
+  turns: DiarizationSpan[],
+  opts: { minShare?: number; minSeconds?: number } = {},
+): { segments: T[]; turns: DiarizationSpan[]; merged: number } {
+  const minShare = opts.minShare ?? 0.08
+  const minSeconds = opts.minSeconds ?? 6
+  const speakers = [...new Set(turns.map((t) => t.speaker))]
+  if (speakers.length <= 1) return { segments, turns, merged: 0 }
+
+  const total = new Map<number, number>()
+  for (const turn of turns) {
+    total.set(turn.speaker, (total.get(turn.speaker) ?? 0) + Math.max(0, turn.end - turn.start))
+  }
+  const sum = [...total.values()].reduce((a, b) => a + b, 0)
+  if (sum <= 0) return { segments, turns, merged: 0 }
+
+  const keep = new Set<number>()
+  for (const [speaker, seconds] of total) {
+    if (seconds / sum >= minShare || seconds >= minSeconds) keep.add(speaker)
+  }
+  if (keep.size === 0) {
+    let best = speakers[0]
+    let bestSec = -1
+    for (const [speaker, seconds] of total) {
+      if (seconds > bestSec) {
+        best = speaker
+        bestSec = seconds
+      }
+    }
+    keep.add(best)
+  }
+  if (keep.size === speakers.length) return { segments, turns, merged: 0 }
+
+  const main = turns.filter((t) => keep.has(t.speaker)).sort((a, b) => a.start - b.start)
+  const map = new Map<number, number>()
+  for (const speaker of speakers) if (keep.has(speaker)) map.set(speaker, speaker)
+
+  for (const speaker of speakers) {
+    if (keep.has(speaker)) continue
+    const votes = new Map<number, number>()
+    for (const turn of turns.filter((t) => t.speaker === speaker)) {
+      let pick = main[0]?.speaker ?? speaker
+      let bestGap = Number.POSITIVE_INFINITY
+      for (const candidate of main) {
+        const gap =
+          turn.start >= candidate.end
+            ? turn.start - candidate.end
+            : candidate.start >= turn.end
+              ? candidate.start - turn.end
+              : 0
+        if (gap < bestGap) {
+          bestGap = gap
+          pick = candidate.speaker
+        }
+      }
+      votes.set(pick, (votes.get(pick) ?? 0) + Math.max(0, turn.end - turn.start))
+    }
+    let target = main[0]?.speaker ?? speaker
+    let bestVote = -1
+    for (const [candidate, seconds] of votes) {
+      if (seconds > bestVote) {
+        target = candidate
+        bestVote = seconds
+      }
+    }
+    map.set(speaker, target)
+  }
+
+  return {
+    segments: segments.map((s) =>
+      s.speaker === undefined ? s : { ...s, speaker: map.get(s.speaker) ?? s.speaker },
+    ),
+    turns: turns.map((t) => ({ ...t, speaker: map.get(t.speaker) ?? t.speaker })),
+    merged: speakers.length - keep.size,
+  }
 }
 
 /** 默认称呼：分离结果只给编号，称呼由用户自己改 */

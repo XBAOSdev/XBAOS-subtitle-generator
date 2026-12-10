@@ -41,7 +41,7 @@ import {
 } from '@/utils/segmentOps'
 import { confirmDestructive } from '@/utils/confirm'
 import { applyTermFix, collectFixTerms } from '@/utils/termFix'
-import { assignSpeakers } from '@/utils/speaker'
+import { assignSpeakers, DIARIZE_MIN_SILENCE, DIARIZE_THRESHOLD } from '@/utils/speaker'
 import { MAX_LANES, overflowLaneIds } from '@/utils/timelineLayout'
 import { useUiStore } from '@/stores/ui'
 import { useLogStore } from '@/stores/logs'
@@ -3249,6 +3249,16 @@ const MIME_BY_EXT: Record<string, string> = {
               audio: file.path,
               numSpeakers: settings.speakerCount > 0 ? settings.speakerCount : undefined,
               threads,
+              /*
+               * 阈值从引擎默认的 0.5 提到 0.7。
+               *
+               * 0.5 在真实录音上明显偏松：同一个人因为音量与语速的变化被拆成
+               * 好几个簇，半小时的单人录音能分出几十位「讲话人」。
+               * 这里只调阈值，不做簇合并 —— 字幕的称呼按编号存在 speakers.ts，
+               * 重排编号会让已有称呼错位。
+               */
+              threshold: DIARIZE_THRESHOLD,
+              minDurationOff: DIARIZE_MIN_SILENCE,
             })
             const assigned = assignSpeakers(baseline, diar.spans)
             baseline = assigned.segments
@@ -3427,6 +3437,16 @@ const MIME_BY_EXT: Record<string, string> = {
               audio: file.path,
               numSpeakers: settings.speakerCount > 0 ? settings.speakerCount : undefined,
               threads,
+              /*
+               * 阈值从引擎默认的 0.5 提到 0.7。
+               *
+               * 0.5 在真实录音上明显偏松：同一个人因为音量与语速的变化被拆成
+               * 好几个簇，半小时的单人录音能分出几十位「讲话人」。
+               * 这里只调阈值，不做簇合并 —— 字幕的称呼按编号存在 speakers.ts，
+               * 重排编号会让已有称呼错位。
+               */
+              threshold: DIARIZE_THRESHOLD,
+              minDurationOff: DIARIZE_MIN_SILENCE,
             })
             const assigned = assignSpeakers(file.segments, diar.spans)
             file.segments = assigned.segments

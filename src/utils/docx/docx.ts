@@ -46,13 +46,34 @@ const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDr
 const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 const PIC_NS = 'http://schemas.openxmlformats.org/drawingml/2006/picture'
 
+/**
+ * 剔掉 XML 1.0 不允许出现的字符。
+ *
+ * 从 PDF、终端、剪贴板粘来的批注常夹带 0x00-08、0x0B、0x0C、0x0E-1F 这类控制符，
+ * 只要有一个混进 document.xml，整份文档就不是 well-formed —— Word 提示「内容有问题」
+ * 之后多半直接打不开。孤立代理（半个 UTF-16 代理对）同理。
+ *
+ * 换行不在这里处理：`run()` 要把它变成 `<w:br/>`，压成空格会把多行批注并成一行。
+ */
+function stripIllegal(input: string): string {
+  let out = ''
+  for (const ch of input) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) continue
+    if (code === 0xfffe || code === 0xffff) continue
+    // for...of 按码点迭代，未配对的代理会单独出来，码点落在代理区
+    if (code >= 0xd800 && code <= 0xdfff) continue
+    out += ch
+  }
+  return out
+}
+
 export function escapeXml(text: string): string {
-  return text
+  return stripIllegal(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/\r?\n/g, ' ')
 }
 
 /** 一个文本 run。size 单位是半磅（21 = 10.5pt），与宋体五号近似 */
@@ -63,15 +84,27 @@ function run(text: string, opts: { bold?: boolean; color?: string; size?: number
     opts.color ? `<w:color w:val="${opts.color}"/>` : '',
     opts.size ? `<w:sz w:val="${opts.size}"/><w:szCs w:val="${opts.size}"/>` : '',
   ].join('')
-  return `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`
+  // 换行写成 `<w:br/>`：批注里的多行文本必须保住分行，压成空格等于把结构丢了
+  const body = text
+    .split(/\r\n|\r|\n/)
+    .map((line, i) => `${i > 0 ? '<w:br/>' : ''}<w:t xml:space="preserve">${escapeXml(line)}</w:t>`)
+    .join('')
+  return `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}${body}</w:r>`
 }
 
+/**
+ * 段落。
+ *
+ * `w:pPr` 的子元素**必须按 CT_PPr 的序列排**：shd → spacing → ind → jc。
+ * 顺序错了 schema 校验会逐段报错，Word 打开时提示「内容有问题」，修复过程里
+ * 静默丢掉批注底色、缩进与居中。
+ */
 function para(inner: string, opts: { spacingBefore?: number; indent?: number; shade?: string; align?: string } = {}): string {
   const pPr = [
-    opts.align ? `<w:jc w:val="${opts.align}"/>` : '',
+    opts.shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${opts.shade}"/>` : '',
     opts.spacingBefore ? `<w:spacing w:before="${opts.spacingBefore}"/>` : '',
     opts.indent ? `<w:ind w:left="${opts.indent}"/>` : '',
-    opts.shade ? `<w:shd w:val="clear" w:color="auto" w:fill="${opts.shade}"/>` : '',
+    opts.align ? `<w:jc w:val="${opts.align}"/>` : '',
   ].join('')
   return `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${inner}</w:p>`
 }
@@ -84,7 +117,7 @@ function imageXml(relId: string, id: number, name: string, widthPx: number, heig
   const cx = Math.round(width)
   const cy = Math.round(height)
   return (
-    '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="80" w:after="80"/></w:pPr><w:r><w:drawing>' +
+    '<w:p><w:pPr><w:spacing w:before="80" w:after="80"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing>' +
     `<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>` +
     '<wp:effectExtent l="0" t="0" r="0" b="0"/>' +
     `<wp:docPr id="${id}" name="${escapeXml(name)}"/>` +

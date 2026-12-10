@@ -102,6 +102,27 @@ export async function setLanguage(language) {
   return { language: next }
 }
 
+/**
+ * 预计有几个人讲话。0 表示让聚类自己判。
+ *
+ * 已知人数时直接告诉聚类器，比让它从阈值里猜稳得多 —— 这是讲话人区分
+ * 最有效的一个旋钮，代价是用户要多填一个数字。
+ */
+export async function getSpeakers() {
+  const settings = readSettings()
+  const value = Number(settings.speakers)
+  const safe = Number.isFinite(value) && value >= 1 && value <= 12 ? Math.round(value) : 0
+  return { speakers: safe }
+}
+
+export async function setSpeakers(count) {
+  const settings = readSettings()
+  const value = Number(count)
+  settings.speakers = Number.isFinite(value) && value >= 1 && value <= 12 ? Math.round(value) : 0
+  await writeSettings(settings)
+  return { speakers: settings.speakers }
+}
+
 /** 递归统计一个目录的体积。列表页要显示「纪要一共占了多少」 */
 async function sizeOf(dir) {
   let bytes = 0
@@ -161,6 +182,14 @@ export async function setRoot(dir) {
   return { ok: true, root: next }
 }
 
+/**
+ * Windows 不允许直接用作文件名的一串名字。
+ *
+ * 不只是「带非法字符」，而是**完整名字**就叫 CON、NUL、COM1 这类 ——
+ * 它们在 Win32 命名空间里是设备，创建目录会失败。
+ */
+const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
+
 /** 目录名要能直接做文件夹名：去掉 Windows 不允许的字符 */
 export function sanitizeName(input) {
   const base = String(input ?? '')
@@ -168,7 +197,10 @@ export function sanitizeName(input) {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[. ]+$/, '')
-  return base.slice(0, 80) || '未命名纪要'
+  const cut = base.slice(0, 80)
+  // 保留名前面补一个下划线就合法了，比直接拒绝友好
+  const safe = RESERVED_NAMES.test(cut) ? `_${cut}` : cut
+  return safe || '未命名纪要'
 }
 
 function pad2(n) {
@@ -217,9 +249,18 @@ function readDocFile(dir) {
 async function writeDocFile(dir, doc) {
   const target = path.join(dir, DOC_NAME)
   const tmp = `${target}.tmp-${process.pid}`
+  const bak = `${target}.bak`
   const text = JSON.stringify(doc, null, 2)
   await fs.writeFile(tmp, text, 'utf8')
-  if (existsSync(target)) await fs.copyFile(target, `${target}.bak`).catch(() => {})
+  /*
+   * `.bak` 只在第一次写盘时留一份。
+   *
+   * 原先每次写都先复制一次「当前的正式文件」，于是一场两小时的会（三百多段、
+   * 每段都落盘）会多做三百多次复制；而复制出来的那份永远是上一秒的状态，
+   * 也没有任何代码会去读它 —— 既不保护数据也不省空间。
+   * 留一份「本次录音开始前的样子」，用途反而明确。
+   */
+  if (!existsSync(bak) && existsSync(target)) await fs.copyFile(target, bak).catch(() => {})
   await fs.rename(tmp, target)
 }
 
@@ -334,8 +375,12 @@ export async function saveChunk(id, index, data) {
  */
 export async function mergeChunks(id, files) {
   const dir = dirOf(id)
+  const guarded = path.resolve(dir) + path.sep
   const list = (Array.isArray(files) ? files : [])
-    .map((rel) => path.join(dir, String(rel)))
+    .map((rel) => path.resolve(dir, String(rel)))
+    // 这是唯一会删文件的通道：rel 只要带一个 `..` 就能删到项目目录之外去。
+    // 调用方是我们自己的 d.chunks，正常不会越界，但这一行的成本几乎为零。
+    .filter((p) => p.startsWith(guarded))
     .filter((p) => existsSync(p))
   if (!list.length) throw new Error('没有可拼接的录音分段')
 

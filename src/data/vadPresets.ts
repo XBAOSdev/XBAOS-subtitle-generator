@@ -32,6 +32,27 @@ export interface VadPreset {
   options: VadOptionsPayload
 }
 
+/**
+ * 实时纪要固定使用的一组切分参数。
+ *
+ * 会议录音与「整份音频丢进来识别」不是一回事：段落已经被外层的能量 VAD 切到
+ * 1 到 90 秒，这里再切一次只是为了挡住段内的静音与噪声。所以起判倍数抬高
+ * （2.0 → 2.5）、最短语音放宽（0.2 → 0.25），让咳嗽、椅子响、键盘声不容易
+ * 自成一「块」送去识别 —— 每多送一块无语音的音频，就多一条幻觉。
+ *
+ * 不暴露给用户：这四个数字没有可调的意义，用户也没有判断依据。
+ */
+export const MEETING_VAD_OPTIONS: VadOptionsPayload = {
+  minSpeechSec: 0.25,
+  minSilenceSec: 0.35,
+  longSilenceSec: 3.0,
+  noisePercentile: 0.3,
+  startFactor: 2.5,
+  stopFactor: 1.3,
+  targetSec: 20.0,
+  overlapSec: 0.5,
+}
+
 export const VAD_PRESETS: VadPreset[] = [
   {
     id: 'general',

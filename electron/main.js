@@ -25,6 +25,7 @@ import {
   createNote as meetingCreate,
   getDiarize as meetingGetDiarize,
   getLanguage as meetingGetLanguage,
+  getSpeakers as meetingGetSpeakers,
   getRoot as meetingRoot,
   listNotes as meetingList,
   mergeChunks as meetingMerge,
@@ -41,6 +42,7 @@ import {
   saveReport as meetingSaveReport,
   setDiarize as meetingSetDiarize,
   setLanguage as meetingSetLanguage,
+  setSpeakers as meetingSetSpeakers,
   setRoot as meetingSetRoot,
   writeNote as meetingWrite,
 } from './meeting.js'
@@ -2543,6 +2545,7 @@ function registerIpc() {
           embedModel,
           numSpeakers: opts.numSpeakers,
           threshold: opts.threshold,
+          minDurationOff: opts.minDurationOff,
           threads: opts.threads,
         },
         (msg) => {
@@ -2627,6 +2630,8 @@ function registerIpc() {
   ipcMain.handle('meeting:setDiarize', (_event, on) => meetingSetDiarize(on))
   ipcMain.handle('meeting:language', () => meetingGetLanguage())
   ipcMain.handle('meeting:setLanguage', (_event, language) => meetingSetLanguage(language))
+  ipcMain.handle('meeting:speakers', () => meetingGetSpeakers())
+  ipcMain.handle('meeting:setSpeakers', (_event, count) => meetingSetSpeakers(count))
   ipcMain.handle('meeting:stats', () => meetingStats())
   ipcMain.handle('meeting:openRoot', () => meetingOpenRoot())
   ipcMain.handle('meeting:list', () => meetingList())

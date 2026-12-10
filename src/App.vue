@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUiStore, TASK_RECOGNIZE, FLIGHT_MS, FLIGHT_SETTLE_MS, type TaskFlight, type ViewKey } from '@/stores/ui'
 import { useProjectStore } from '@/stores/project'
+import { useMeetingStore } from '@/stores/meeting'
 import { useSettingsStore } from '@/stores/settings'
 import { useUpdateStore } from '@/stores/update'
 import { useModelStore } from '@/stores/model'
@@ -40,6 +41,7 @@ const project = useProjectStore()
 const settings = useSettingsStore()
 const update = useUpdateStore()
 const model = useModelStore()
+const meeting = useMeetingStore()
 const logs = useLogStore()
 
 const views = {
@@ -446,6 +448,32 @@ async function onCloseRequest(): Promise<void> {
   const bridge = window.xbaos?.app
   if (!bridge) return
   bridge.ackCloseRequest()
+
+  /*
+   * 正在录音：缓冲里最多 90 秒的内容只存在于内存。
+   *
+   * 已经落盘的分段能靠「录音中断」恢复，但用户并不知道自己在录音 —— 直接关掉
+   * 等于让他事后才发现这场会只录了一半。所以先问一句，确认后**只落盘不识别**，
+   * 收尾（拼段 + 区分讲话人）要几分钟，关窗不能等。
+   */
+  if (meeting.isRecording) {
+    const dialog = window.xbaos?.dialog
+    const choice = dialog?.confirm
+      ? await dialog.confirm({
+          type: 'warning',
+          title: '正在录音',
+          message: '关闭会结束这场录音。',
+          detail: '已经写入磁盘的段落可以在下次打开时补识别；还在缓冲区里的最多 90 秒会丢失。',
+          buttons: ['取消', '结束录音并关闭'],
+          defaultId: 0,
+          cancelId: 0,
+        })
+      : window.confirm('正在录音，关闭会结束这场录音。') ? 1 : 0
+    if (choice <= 0) return
+    await meeting.suspendForClose()
+    bridge.forceClose()
+    return
+  }
 
   const s = project.unsavedSummary()
   // 没有未保存的项目、队列也空着 —— 直接放行，不打扰

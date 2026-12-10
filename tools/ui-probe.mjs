@@ -8535,13 +8535,70 @@ const scenarios = {
     check('开关尺寸与设置页一致（38×22）', side.trackW === 38, `${side.trackW}px`)
     check('底栏显示场数与占用', /场/.test(side.budget) && /占用/.test(side.budget), side.budget)
 
+    // 选中：单击选一行、Ctrl 加选、Shift 连选，头部换成批量操作条
+    const selectOne = await cdp.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.noterow')]
+      rows[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      return true
+    })()`)
+    await sleep(200)
+    const onePicked = await cdp.evaluate(`(() => ({
+      selected: document.querySelectorAll('.noterow.is-selected').length,
+      title: document.querySelector('.col__head .col__title')?.textContent?.trim() ?? '',
+      checked: document.querySelectorAll('.noterow__check:checked').length,
+    }))()`)
+    check(
+      '单击能选中一行',
+      selectOne && onePicked.selected === 1 && onePicked.checked === 1,
+      JSON.stringify(onePicked),
+    )
+    check('选中后头部换成批量操作条', onePicked.title.includes('已选 1 项'), onePicked.title)
+
+    await cdp.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.noterow')]
+      rows[1]?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+      return true
+    })()`)
+    await sleep(200)
+    const twoPicked = await cdp.evaluate(`(() => ({
+      selected: document.querySelectorAll('.noterow.is-selected').length,
+      title: document.querySelector('.col__head .col__title')?.textContent?.trim() ?? '',
+      delBtn: [...document.querySelectorAll('.col__head button')].some((b) => b.textContent.includes('删除')),
+    }))()`)
+    check('Ctrl 单击能加选', twoPicked.selected === 2, JSON.stringify(twoPicked))
+    check('批量删除按钮出现', twoPicked.delBtn === true, JSON.stringify(twoPicked))
+
+    await cdp.evaluate(`[...document.querySelectorAll('.col__head button')].find((b) => b.textContent.includes('取消'))?.click()`)
+    await sleep(200)
+    check(
+      '取消能清空选中',
+      (await cdp.evaluate(`document.querySelectorAll('.noterow.is-selected').length`)) === 0,
+    )
+
+    // 行内三个操作常显，不再收进二级菜单
+    const acts = await cdp.evaluate(`(() => {
+      const row = document.querySelector('.noterow')
+      const btns = row ? [...row.querySelectorAll('.noterow__acts button')] : []
+      const more = row ? row.querySelector('.noterow__more') : null
+      return {
+        count: btns.length,
+        titles: btns.map((b) => b.title),
+        hasMore: !!more,
+        opacity: btns[0] ? getComputedStyle(btns[0]).opacity : '0',
+      }
+    })()`)
+    check('行内三个操作直接铺开', acts.count === 3, `${acts.count} 个：${acts.titles.join(' / ')}`)
+    check('不再有二级菜单按钮', acts.hasMore === false)
+    check('操作按钮常显（不靠悬停）', Number(acts.opacity) >= 0.5, acts.opacity)
+
     await shot(cdp, 'notes-list.png')
   },
 
   async 'notes-workbench'(cdp) {
     await goto(cdp, BASE + '/?view=notes&demo=1')
     await sleep(450)
-    await cdp.evaluate(`document.querySelector('.noterow')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`)
+    // 单击现在是选中，打开改到双击（与字幕条的操作习惯一致）
+    await cdp.evaluate(`document.querySelector('.noterow')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`)
     await sleep(500)
 
     const layout = await cdp.evaluate(`(() => {

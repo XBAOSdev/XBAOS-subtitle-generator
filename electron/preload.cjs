@@ -272,6 +272,9 @@ contextBridge.exposeInMainWorld('xbaos', {
     /** 纪要的识别语言：zh / en / auto，默认 zh */
     getLanguage: () => ipcRenderer.invoke('meeting:language'),
     setLanguage: (language) => ipcRenderer.invoke('meeting:setLanguage', language),
+    /** 预计讲话人数，0 表示自动 */
+    getSpeakers: () => ipcRenderer.invoke('meeting:speakers'),
+    setSpeakers: (count) => ipcRenderer.invoke('meeting:setSpeakers', count),
     /** 纪要根目录占用：{ bytes, files, rows } */
     stats: () => ipcRenderer.invoke('meeting:stats'),
     openRoot: () => ipcRenderer.invoke('meeting:openRoot'),

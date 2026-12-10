@@ -21,7 +21,15 @@ import {
 } from '@/utils/paragraphs'
 import { punctuateCues } from '@/utils/punct'
 import { isLikelyHallucination } from '@/utils/hallucination'
-import { assignSpeakers, migrateSpeakerMapping, normalizeSpeakerIndexes } from '@/utils/speaker'
+import { MEETING_VAD_OPTIONS } from '@/data/vadPresets'
+import {
+  assignSpeakers,
+  DIARIZE_MIN_SILENCE,
+  DIARIZE_THRESHOLD,
+  migrateSpeakerMapping,
+  normalizeSpeakerIndexes,
+  pruneSpeakerClusters,
+} from '@/utils/speaker'
 import { encodeWav } from '@/utils/wav'
 import { joinPath, nameOf } from '@/utils/path'
 import { confirmDestructive } from '@/utils/confirm'
@@ -44,11 +52,11 @@ const SOURCE_LABEL: Record<'mic' | 'system' | 'mix', string> = {
 const TARGET_RATE = 16000/** VAD 帧长（30ms） */
 const FRAME = 480
 /** 连续静音超过这个长度就切段 */
-const SILENCE_CUT_SEC = 0.4
+const SILENCE_CUT_SEC = 0.55
 /** 强制切段的硬上限：连说不停也要落盘，否则崩溃时丢得太多 */
 const MAX_CHUNK_SEC = 90
 /** 太短的段不送识别（咳嗽、关门声） */
-const MIN_CHUNK_SEC = 0.6
+const MIN_CHUNK_SEC = 1.2
 /** 切段时保留的尾部余量，避免把最后一个字切掉 */
 const TAIL_PAD_SEC = 0.12
 
@@ -71,6 +79,8 @@ export const useMeetingStore = defineStore('meeting', () => {
   const diarizeOn = ref(true)
   /** 识别语言：zh / en / auto。默认中文，理由见 meeting.js 的 getLanguage */
   const language = ref<'zh' | 'en' | 'auto'>('zh')
+  /** 预计讲话人数，0 表示让聚类自己判 */
+  const speakerHint = ref(0)
   const stats = ref<{ bytes: number; files: number; rows: number } | null>(null)
   const loading = ref(false)
   const listQuery = ref('')
@@ -80,6 +90,72 @@ export const useMeetingStore = defineStore('meeting', () => {
     if (!q) return rows.value
     return rows.value.filter((row) => row.name.toLowerCase().includes(q))
   })
+
+  /**
+   * 列表选中。
+   *
+   * 与字幕工作台的字幕条选中是同一套：单击替换、Ctrl 切换、Shift 连选，
+   * 锚点记在第一次单击的那一行上。两边操作手感一致，用户不用重新学。
+   */
+  const selectedIds = ref<string[]>([])
+  const anchorId = ref<string | null>(null)
+  const hasSelection = computed(() => selectedIds.value.length > 0)
+  const selectedRows = computed(() => rows.value.filter((row) => selectedIds.value.includes(row.id)))
+
+  function selectRow(id: string, mode: 'replace' | 'toggle' | 'range' = 'replace'): void {
+    if (mode === 'toggle') {
+      selectedIds.value = selectedIds.value.includes(id)
+        ? selectedIds.value.filter((x) => x !== id)
+        : [...selectedIds.value, id]
+      anchorId.value = id
+      return
+    }
+    if (mode === 'range') {
+      const all = filteredRows.value.map((row) => row.id)
+      const from = all.indexOf(anchorId.value ?? id)
+      const to = all.indexOf(id)
+      if (from < 0 || to < 0) {
+        selectedIds.value = [id]
+        anchorId.value = id
+        return
+      }
+      const [lo, hi] = from <= to ? [from, to] : [to, from]
+      selectedIds.value = all.slice(lo, hi + 1)
+      return
+    }
+    selectedIds.value = [id]
+    anchorId.value = id
+  }
+
+  function clearSelection(): void {
+    selectedIds.value = []
+    anchorId.value = null
+  }
+
+  /** 批量删除。一次确认，逐条删，删不掉的留一条汇总提示 */
+  async function removeSelected(): Promise<void> {
+    const api = bridge()
+    const ids = [...selectedIds.value]
+    if (!api || !ids.length) return
+    const ok = await confirmDestructive({
+      title: `删除 ${ids.length} 场纪要？`,
+      message: '录音、批注与图片会一起删除，不进回收站。',
+      confirmLabel: '删除',
+    })
+    if (!ok) return
+    let failed = 0
+    for (const id of ids) {
+      try {
+        await api.remove(id)
+      } catch {
+        failed += 1
+      }
+    }
+    clearSelection()
+    await refresh()
+    if (failed > 0) ui.notify('warning', `${failed} 场没有删掉`, '它们可能正被其他程序占用')
+    else ui.notify('success', `已删除 ${ids.length} 场纪要`)
+  }
 
   /* ---------------------------------------------------------------- 当前项目 */
 
@@ -144,6 +220,8 @@ export const useMeetingStore = defineStore('meeting', () => {
   const level = ref(0)
   /** 收尾里的分步文案。区分讲话人可能要几十秒，界面得说清在干什么 */
   const finalizeStep = ref('')
+  /** 讲话人区分的进度（0–100），null 表示没在跑 */
+  const diarizePercent = ref<number | null>(null)
 
   const isRecording = computed(() => phase.value === 'recording' || phase.value === 'paused')
   const statusText = computed(() => {
@@ -169,6 +247,8 @@ export const useMeetingStore = defineStore('meeting', () => {
   let chunkBuf = new Float32Array(TARGET_RATE * 30)
   let chunkLen = 0
   let scanPos = 0
+  /** 当前这一轮是否处在「已经开口」的状态，用于 VAD 的迟滞判定 */
+  let voiceActive = false
   let noiseFloor = 0.004
   let silenceSec = 0
   let chunkStartSec = 0
@@ -198,6 +278,7 @@ export const useMeetingStore = defineStore('meeting', () => {
       defaultRoot.value = info.defaultRoot
       diarizeOn.value = (await api.getDiarize()).diarize
       language.value = (await api.getLanguage()).language as 'zh' | 'en' | 'auto'
+      speakerHint.value = (await api.getSpeakers()).speakers
       void loadStats()
     } catch (err) {
       ui.notify('error', '读取纪要失败', err instanceof Error ? err.message : String(err))
@@ -239,6 +320,19 @@ export const useMeetingStore = defineStore('meeting', () => {
     try {
       const result = await api.setLanguage(next)
       language.value = result.language as 'zh' | 'en' | 'auto'
+    } catch (err) {
+      ui.notify('error', '设置没有保存', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function setSpeakerHint(count: number): Promise<void> {
+    const safe = Number.isFinite(count) && count >= 1 && count <= 12 ? Math.round(count) : 0
+    speakerHint.value = safe
+    const api = bridge()
+    if (!api) return
+    try {
+      const result = await api.setSpeakers(safe)
+      speakerHint.value = result.speakers
     } catch (err) {
       ui.notify('error', '设置没有保存', err instanceof Error ? err.message : String(err))
     }
@@ -466,13 +560,24 @@ export const useMeetingStore = defineStore('meeting', () => {
     while (chunkLen - scanPos >= FRAME) {
       const rms = frameRms(scanPos)
       level.value = Math.max(level.value * 0.8, Math.min(1, rms * 12))
-      const speaking = rms > Math.max(0.006, noiseFloor * 3)
+      /*
+       * 迟滞判定：开口要越过较高的门槛，已经开口之后只要不回落到很低就算还在说。
+       *
+       * 单阈值的老写法把「底噪的 3 倍」当门槛，安静会议室里这个值低到 0.006，
+       * 空调声、风扇、键盘都能触发 —— 于是没有语音的片段也被切出来送识别，
+       * 识别结果自然是编的。抬高开口门槛之后，短促噪声不再能单独开一段。
+       */
+      const openGate = Math.max(0.014, noiseFloor * 5)
+      const holdGate = Math.max(0.008, noiseFloor * 2.5)
+      const speaking = rms > (voiceActive ? holdGate : openGate)
       if (!speaking) noiseFloor = Math.max(0.0008, noiseFloor * 0.98 + rms * 0.02)
 
       if (speaking) {
+        voiceActive = true
         silenceSec = 0
-      } else if (chunkLen > FRAME * 8) {
+      } else if (voiceActive && chunkLen > FRAME * 8) {
         silenceSec += FRAME / TARGET_RATE
+        if (silenceSec >= SILENCE_CUT_SEC) voiceActive = false
       }
       scanPos += FRAME
 
@@ -509,8 +614,9 @@ export const useMeetingStore = defineStore('meeting', () => {
     }
     chunkCount.value = index
 
-    // 静音计数与扫描位置都随切段归零
+      // 静音计数与扫描位置都随切段归零
     silenceSec = 0
+    voiceActive = false
     scanPos = Math.min(scanPos, chunkLen)
 
     pending.value += 1
@@ -560,12 +666,26 @@ export const useMeetingStore = defineStore('meeting', () => {
       arch: settings.arch,
       // 纪要用自己那份语言设置：分段识别让自动检测变得不可靠（见 meeting.js 的 getLanguage）
       language: language.value,
+      // 切分参数按会议场景固定，不交给用户选：段本身已经很短，需要的是更严的起判
+      vad: true,
+      vadOptions: MEETING_VAD_OPTIONS,
+      normalize: true,
+      highPass: true,
     })
     if (!result.ok && !result.segments?.length) {
       throw new Error(result.message || '引擎没有返回内容')
     }
 
     const segments = (result.segments ?? [])
+      /*
+       * 先按引擎自报的置信度丢一遍。
+       *
+       * `noSpeech` 是「这段不是语音」的概率，纯音乐、掌声、风扇会在 0.9 以上；
+       * `avgLogprob` 低于 -1.5 基本是乱码。这两个值比文本规则准得多，
+       * 文本规则只处理已经漏过来的那部分。
+       */
+      .filter((seg) => (seg.noSpeech ?? 0) < 0.85)
+      .filter((seg) => !(typeof seg.avgLogprob === 'number' && seg.avgLogprob < -1.5))
       .map((seg, i) => ({
         id: `${rel}#${i}`,
         start: Number((seg.start + startSec).toFixed(3)),
@@ -637,7 +757,20 @@ export const useMeetingStore = defineStore('meeting', () => {
 
     if (source === 'mic' || source === 'mix') {
       const mic = await md.getUserMedia({
-        audio: { channelCount: 2, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        /*
+         * 只留回声消除，关掉噪声抑制与自动增益。
+         *
+         * 这两项是给人耳准备的：降噪会连辅音一起削掉，自动增益则把底噪
+         * 一路抬到与说话相近的电平 —— 后者的后果是外层 VAD 永远认为「有人在说」，
+         * 于是一段接一段地送去识别，识别出来的全是幻觉。
+         * 代价是录出来的声音更「生」，底噪与键盘声会更明显。
+         */
+        audio: {
+          channelCount: 2,
+          echoCancellation: true,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
       })
       collected.push(mic)
     }
@@ -744,7 +877,13 @@ export const useMeetingStore = defineStore('meeting', () => {
     stopTimer()
     timer = window.setInterval(() => {
       if (phase.value === 'paused') return
-      elapsed.value = Math.round((chunkStartSec + chunkLen / TARGET_RATE) * 10) / 10
+      const next = Math.round((chunkStartSec + chunkLen / TARGET_RATE) * 10) / 10
+      /*
+       * 只增不减。`flushChunk` 会先剪掉尾部静音再推进 `chunkStartSec`，
+       * 于是「已落盘净时长 + 当前缓冲」会比上一帧小 0.4 到 0.5 秒 ——
+       * 看起来像计时器卡了一下。停顿期间停住可以接受，倒退不行。
+       */
+      if (next > elapsed.value) elapsed.value = next
       level.value *= 0.7
     }, 200)
   }
@@ -836,6 +975,48 @@ export const useMeetingStore = defineStore('meeting', () => {
     await finalize(d, id)
   }
 
+  /**
+   * 关窗专用：把缓冲区里最后一段写盘，然后退出，不做识别。
+   *
+   * 不能直接调 stop()：收尾要拼整段、跑讲话人区分，几分钟都有可能，关窗等不起。
+   * 这里只保证「声音不丢」：段落标成 pending、`state` 保持 recording，
+   * 下次打开走的是「录音中断」那条恢复路径。
+   */
+  async function suspendForClose(): Promise<void> {
+    stopTimer()
+    teardownCapture()
+    phase.value = 'idle'
+
+    const api = bridge()
+    const d = doc.value
+    const id = activeId.value
+    if (!api || !d || !id) return
+
+    if (chunkLen > MIN_CHUNK_SEC * TARGET_RATE) {
+      const leftover = trimTrailingSilence(chunkBuf.slice(0, chunkLen))
+      chunkLen = 0
+      scanPos = 0
+      if (leftover.length >= MIN_CHUNK_SEC * TARGET_RATE) {
+        chunkSeq += 1
+        const index = chunkSeq
+        const startSec = chunkStartSec
+        const seconds = leftover.length / TARGET_RATE
+        chunkStartSec = startSec + seconds
+        const wav = encodeWav({ channels: [leftover], sampleRate: TARGET_RATE })
+        const rel = `audio/chunk-${pad4(index)}.wav`
+        try {
+          await api.saveChunk(id, index, wav)
+          d.chunks.push({ file: rel, startSec, endSec: chunkStartSec, state: 'pending' })
+        } catch {
+          // 写不进去也拦不住关窗，能写的都已经写了
+        }
+      }
+    }
+    d.durationSec = Math.round(chunkStartSec * 10) / 10
+    d.state = 'recording'
+    await persist()
+  }
+
   /** 收尾：拼整段 → 清分段 → 分离 → 重分段 → 标点 → 解锁 */
   async function finalize(d: MeetingDoc, id: string): Promise<void> {
     const api = bridge()
@@ -899,22 +1080,49 @@ export const useMeetingStore = defineStore('meeting', () => {
 
     const audio = joinPath(dir.value, d.audio)
     const oldTurns = [...d.speakerTurns]
+    const taskId = `meeting-diarize-${id}`
+    /*
+     * 整段音频跑一次分离，一小时会议在 CPU 上要几分钟。
+     * 没有进度的话用户只会看到「正在区分讲话人」一直挂着，既不知道还要多久，
+     * 也没法停 —— 而引擎本来就会推百分比，桥里也有 abort。
+     */
+    const off = window.xbaos?.engine?.onDiarizeProgress?.((msg) => {
+      if (msg.taskId && msg.taskId !== taskId) return
+      diarizePercent.value = msg.percent
+    })
+    diarizePercent.value = 0
     try {
-      const result = await engine.diarize({ taskId: `meeting-diarize-${id}`, audio })
+      const result = await engine.diarize({
+        taskId,
+        audio,
+        numSpeakers: speakerHint.value > 0 ? speakerHint.value : undefined,
+        threshold: DIARIZE_THRESHOLD,
+        minDurationOff: DIARIZE_MIN_SILENCE,
+      })
       if (!result.ok || !result.spans?.length) {
         return { ok: false, speakers: 0, message: '这段音频里没有可分辨的人声' }
       }
       const assigned = assignSpeakers(d.segments, result.spans)
-      // 引擎编号不保证从 0 起也不保证连续，先压成 0..n-1 再落库
-      const normalized = normalizeSpeakerIndexes(assigned.segments, result.spans)
+      // 碎片簇先并回相邻的主簇，再压成 0..n-1：咳嗽、呼吸不该算成一个讲话人
+      const pruned = pruneSpeakerClusters(assigned.segments, result.spans)
+      const normalized = normalizeSpeakerIndexes(pruned.segments, pruned.turns)
       d.speakerTurns = normalized.turns
       d.segments = normalized.segments
       // 重新区分会重排编号，称呼得跟着走，否则用户改过的名字一次就白改
       d.speakers = { mapping: migrateSpeakerMapping(d.speakers?.mapping ?? {}, oldTurns, normalized.turns) }
-      return { ok: true, speakers: assigned.speakers }
+      const actual = new Set(normalized.segments.map((s) => Number(s.speaker) || 0)).size
+      return { ok: true, speakers: actual }
     } catch (err) {
       return { ok: false, speakers: 0, message: err instanceof Error ? err.message : String(err) }
+    } finally {
+      off?.()
+      diarizePercent.value = null
     }
+  }
+
+  /** 中止正在跑的讲话人区分。引擎是独立进程，abort 之后那个请求会立刻返回 */
+  async function abortDiarize(): Promise<void> {
+    await window.xbaos?.engine?.abort().catch(() => {})
   }
 
   /** 用户主动「重新区分」：整段重跑一次，编号与称呼都会重排 */
@@ -1247,13 +1455,21 @@ export const useMeetingStore = defineStore('meeting', () => {
     // 列表
     rows,
     filteredRows,
+    selectedIds,
+    hasSelection,
+    selectedRows,
+    selectRow,
+    clearSelection,
+    removeSelected,
     root,
     defaultRoot,
     diarizeOn,
     language,
+    speakerHint,
     stats,
     setDiarize,
     setLanguage,
+    setSpeakerHint,
     loadStats,
     loading,
     listQuery,
@@ -1286,10 +1502,13 @@ export const useMeetingStore = defineStore('meeting', () => {
     isRecording,
     statusText,
     finalizeStep,
+    diarizePercent,
+    abortDiarize,
     startRecording,
     pause,
     resume,
     stop,
+    suspendForClose,
     rediarize,
     finishRecovery,
     discardRecovery,
