@@ -29,9 +29,11 @@ const usage = computed(() => {
   return formatBytes(s.bytes)
 })
 
-function toggleDiarize(event: Event): void {
-  void meeting.setDiarize((event.target as HTMLInputElement).checked)
-}
+/** 开关双向绑定：直接写 store，写盘由 setDiarize 负责 */
+const diarizeOn = computed({
+  get: () => meeting.diarizeOn,
+  set: (value: boolean) => void meeting.setDiarize(value),
+})
 
 function onSpeakerHint(event: Event): void {
   const raw = (event.target as HTMLInputElement).value.trim()
@@ -52,12 +54,10 @@ function dateText(ms: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-/** 单击选中。Ctrl 切换、Shift 连选，与字幕条一致；打开改到双击 */
-function onRowClick(event: MouseEvent, row: MeetingSummary): void {
+/** 单击一整行就是「进去」，选中只由左侧复选框负责 —— 双击进入不符合直觉 */
+function openRow(row: MeetingSummary): void {
   if (renamingId.value === row.id) return
-  if (event.shiftKey) meeting.selectRow(row.id, 'range')
-  else if (event.ctrlKey || event.metaKey) meeting.selectRow(row.id, 'toggle')
-  else meeting.selectRow(row.id, 'replace')
+  void meeting.open(row.id)
 }
 
 function toggleRow(row: MeetingSummary): void {
@@ -136,9 +136,8 @@ function openRoot(): void {
                 'is-recording': row.state === 'recording',
                 'is-selected': meeting.selectedIds.includes(row.id),
               }"
-              :title="'双击打开「' + row.name + '」'"
-              @click="onRowClick($event, row)"
-              @dblclick="meeting.open(row.id)"
+              :title="'打开「' + row.name + '」'"
+              @click="openRow(row)"
             >
               <input
                 class="noterow__check"
@@ -220,9 +219,6 @@ function openRoot(): void {
                   <span>打开文件夹</span>
                 </button>
               </div>
-              <p class="setblock__hint">
-                更改后只影响之后新建的纪要，已经存在的纪要需要自行移动。
-              </p>
             </section>
 
             <section class="setblock">
@@ -244,7 +240,6 @@ function openRoot(): void {
                   {{ item.label }}
                 </button>
               </div>
-              <p class="setblock__hint">录音过程中可以在工作台底栏随时切换。</p>
             </section>
 
             <section class="setblock">
@@ -265,19 +260,15 @@ function openRoot(): void {
                   {{ item.label }}
                 </button>
               </div>
-              <p class="setblock__hint">
-                固定一种语言比逐段自动判断更稳。选自动时，短片段容易被听成别的语言。
-              </p>
             </section>
 
             <section class="setblock">
-              <div class="setblock__head"><span>结束后区分讲话人</span></div>
+              <div class="setblock__head"><span>区分讲话人</span></div>
               <label class="switch">
-                <input :checked="meeting.diarizeOn" type="checkbox" @change="toggleDiarize" />
+                <input v-model="diarizeOn" type="checkbox" />
                 <span class="switch__track" />
                 <span class="switch__label">{{ meeting.diarizeOn ? '开启' : '关闭' }}</span>
               </label>
-              <p class="setblock__hint">讲话人的区分将在本次纪要结束后进行。</p>
             </section>
 
             <section class="setblock">
@@ -291,9 +282,6 @@ function openRoot(): void {
                 :value="meeting.speakerHint || ''"
                 @change="onSpeakerHint"
               />
-              <p class="setblock__hint">
-                开会前知道有几个人就填上，区分会准得多。留空则由程序自己判断。
-              </p>
             </section>
           </div>
         </section>
@@ -575,13 +563,6 @@ function openRoot(): void {
   display: flex;
   gap: var(--space-2);
   flex-wrap: wrap;
-}
-
-.setblock__hint {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.6;
-  color: var(--color-text-tertiary);
 }
 
 .notelist__num {

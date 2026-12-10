@@ -283,7 +283,9 @@ contextBridge.exposeInMainWorld('xbaos', {
     read: (id) => ipcRenderer.invoke('meeting:read', id),
     write: (id, doc) => ipcRenderer.invoke('meeting:write', id, doc),
     /** 录音分段落盘。data 为 Uint8Array */
-    saveChunk: (id, index, data) => ipcRenderer.invoke('meeting:saveChunk', id, index, data),
+    /** temp 为真时写到 tmp/，那是剪过尾部静音、送去识别的那一份 */
+    saveChunk: (id, index, data, temp) => ipcRenderer.invoke('meeting:saveChunk', id, index, data, temp),
+    removeFile: (id, rel) => ipcRenderer.invoke('meeting:removeFile', id, rel),
     /** 拼整段并清分段。files 是相对目录的路径，按顺序 */
     mergeChunks: (id, files) => ipcRenderer.invoke('meeting:mergeChunks', id, files),
     /** 批注图片落盘，返回相对路径 */
@@ -357,6 +359,8 @@ contextBridge.exposeInMainWorld('xbaos', {
     diarize: (opts) => ipcRenderer.invoke('engine:diarize', opts),
     /** 分离进度。payload: { taskId, percent } */
     onDiarizeProgress: (cb) => subscribe('engine:diarize-progress', cb),
+    /** 单条声纹向量：{ dim, seconds, vector }，实时纪要逐段打标签用 */
+    embed: (opts) => ipcRenderer.invoke('engine:embed', opts),
     abort: () => ipcRenderer.invoke('engine:abort'),
     /** 流式进度与字幕段。payload: { taskId, msg }，taskId 为 null 表示全局消息（如后端回退） */
     onStream: (cb) => subscribe('engine:stream', cb),

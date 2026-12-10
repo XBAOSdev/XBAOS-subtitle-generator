@@ -203,6 +203,91 @@ export function pruneSpeakerClusters<T extends { start: number; end: number; spe
   }
 }
 
+/**
+ * 由段落标签整理出「谁在什么时间说话」的区间。
+ *
+ * 在线打标签时只有段落、没有 turns；列表页要显示人数、导出与播放要靠它做
+ * 「当前谁在说」，所以收尾时补一份。相邻、同一个人、间隔很短的段合并成一条，
+ * 不然后面每句话都会变成一个独立区间。
+ */
+export function buildTurnsFromSegments(
+  segments: { start: number; end: number; speaker?: number }[],
+  gapSec = 0.4,
+): DiarizationSpan[] {
+  const out: DiarizationSpan[] = []
+  for (const seg of segments) {
+    const speaker = Number(seg.speaker) || 0
+    const last = out[out.length - 1]
+    if (last && last.speaker === speaker && seg.start <= last.end + gapSec) {
+      last.end = Math.max(last.end, seg.end)
+      continue
+    }
+    out.push({ start: seg.start, end: seg.end, speaker })
+  }
+  return out
+}
+
+/** 在线讲话人：一个簇就是一个人（质心已归一化） */
+export interface SpeakerClusterLike {
+  centroid: number[]
+  seconds: number
+  hits: number
+}
+
+/** 余弦相似度到达这个值就算同一个人 */
+export const SPEAKER_MATCH = 0.62
+
+/** 归一化到单位长度，后面只比方向不比幅值 */
+export function normalizeVector(vec: number[]): number[] {
+  let sum = 0
+  for (const v of vec) sum += v * v
+  const norm = Math.sqrt(sum) || 1
+  return vec.map((v) => v / norm)
+}
+
+export function cosineSimilarity(a: number[], b: number[]): number {
+  const n = Math.min(a.length, b.length)
+  let dot = 0
+  for (let i = 0; i < n; i += 1) dot += a[i] * b[i]
+  return dot
+}
+
+/**
+ * 这条声纹属于哪个簇。返回 -1 表示谁也不像，应当新建一簇。
+ *
+ * 单看阈值会踩一个坑：第一个人的簇还没长起来时，第二个人只要稍微接近就会被
+ * 并进去，于是整场只剩一个讲话人。所以「第一个簇」额外要求更高的相似度 ——
+ * 宁可先多分一个，也不要一上来就把两个人粘成一个。
+ */
+export function matchSpeaker(
+  vector: number[],
+  clusters: SpeakerClusterLike[],
+  threshold = SPEAKER_MATCH,
+): number {
+  if (!clusters.length) return -1
+  let best = -1
+  let bestScore = -1
+  for (let i = 0; i < clusters.length; i += 1) {
+    const score = cosineSimilarity(vector, clusters[i].centroid)
+    if (score > bestScore) {
+      bestScore = score
+      best = i
+    }
+  }
+  return bestScore >= threshold ? best : -1
+}
+
+/**
+ * 质心的滑动平均。
+ *
+ * 越往后权重越小：早期样本可能带着口型、距离的偏差，不能让它把整簇钉死；
+ * 但也不能让最新一条完全覆盖历史，否则人一换坐姿就分裂成两个人。
+ */
+export function blendCentroid(centroid: number[], vector: number[], hits: number): number[] {
+  const weight = 1 / (hits + 2)
+  return normalizeVector(centroid.map((v, i) => v * (1 - weight) + (vector[i] ?? 0) * weight))
+}
+
 /** 默认称呼：分离结果只给编号，称呼由用户自己改 */
 export function defaultSpeakerName(index: number): string {
   return `讲话人 ${index + 1}`

@@ -358,14 +358,31 @@ export async function writeNote(id, doc) {
 }
 
 /** 分段落盘。data 是 Uint8Array（preload 收到 ArrayBuffer 后转交） */
-export async function saveChunk(id, index, data) {
+/**
+ * 写一个分段。
+ *
+ * `temp` 为真时写到 `tmp/`，那是**送去识别的那份**（剪过尾部静音）。
+ * 正式分段在 `audio/`，是未经任何处理的原始录音 —— 原件只此一份，
+ * 拼整段、崩溃恢复、以后想重新识别都靠它。
+ */
+export async function saveChunk(id, index, data, temp = false) {
   const dir = dirOf(id)
   const n = Math.max(1, Math.floor(Number(index) || 1))
-  const rel = `audio/chunk-${String(n).padStart(4, '0')}.wav`
+  const name = String(n).padStart(4, '0')
+  const rel = temp ? `tmp/tmp-${name}.wav` : `audio/chunk-${name}.wav`
   const target = path.join(dir, rel)
   await fs.mkdir(path.dirname(target), { recursive: true })
   await fs.writeFile(target, Buffer.from(data))
   return { rel, bytes: statSync(target).size }
+}
+
+/** 删掉项目内的一个文件（识别完的临时副本用） */
+export async function removeFile(id, rel) {
+  const dir = path.resolve(dirOf(id))
+  const target = path.resolve(dir, String(rel))
+  if (!target.startsWith(dir + path.sep)) return { ok: false }
+  await fs.unlink(target).catch(() => {})
+  return { ok: true }
 }
 
 /**

@@ -1761,6 +1761,17 @@ const scenarios = {
       out.chunkFiles = [a.rel, b.rel]
       out.chunkBytes = a.bytes
 
+      // 声纹提取：实时纪要逐段给讲话人打标签靠这条通道
+      try {
+        const emb = await window.xbaos.engine.embed({
+          audio: created.dir + '/' + a.rel,
+          threads: 2,
+        })
+        out.embed = { dim: emb.dim, len: Array.isArray(emb.vector) ? emb.vector.length : 0 }
+      } catch (err) {
+        out.embed = { error: String(err && err.message ? err.message : err) }
+      }
+
       const doc = created.doc
       doc.chunks = [
         { file: a.rel, startSec: 0, endSec: 1.2, state: 'done' },
@@ -1882,6 +1893,11 @@ const scenarios = {
       (res.chunkFiles ?? []).join(', '),
     )
     check('分段字节数与源一致', res.chunkBytes === wav.length, `${res.chunkBytes} / ${wav.length}`)
+    check(
+      '声纹接口能返回 192 维向量',
+      res.embed?.dim === 192 && res.embed?.len === 192,
+      JSON.stringify(res.embed),
+    )
     check(
       '写回后能原样读回',
       res.backSegments === 2 && res.backChunks === 2,

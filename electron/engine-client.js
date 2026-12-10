@@ -58,6 +58,8 @@ const TERMINAL_TYPES = new Set([
   'loaded',
   'unloaded',
   'done',
+  // 声纹提取是「一请求一响应」，没有进度也没有后续消息
+  'embedded',
   'canceled',
   'aborting',
   'error',
@@ -513,9 +515,20 @@ export class EngineClient extends EventEmitter {
     return this.request('diarize', payload, { onEvent })
   }
 
+  /**
+   * 只算一条声纹向量。
+   *
+   * 实时纪要每落一段就调一次，用来判断「这段是不是刚才那个人」。引擎里
+   * extractor 是缓存住的，这里只付推理时间，不再重复加载模型。
+   */
+  embed(opts) {
+    const payload = { audio: opts.audio, embedModel: opts.embedModel }
+    if (opts.threads) payload.threads = opts.threads
+    return this.request('embed', payload, {})
+  }
+
   /** 取消不影响后续请求 —— 引擎处理完 abort 后还能继续用 */
-  abort() {
-    return this.request('abort', {}, {}).catch((err) => {
+  abort() {    return this.request('abort', {}, {}).catch((err) => {
       this.emit('log', 'warn', `取消失败: ${err.message}`)
     })
   }

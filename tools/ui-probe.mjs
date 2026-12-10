@@ -8535,12 +8535,18 @@ const scenarios = {
     check('开关尺寸与设置页一致（38×22）', side.trackW === 38, `${side.trackW}px`)
     check('底栏显示场数与占用', /场/.test(side.budget) && /占用/.test(side.budget), side.budget)
 
-    // 选中：单击选一行、Ctrl 加选、Shift 连选，头部换成批量操作条
-    const selectOne = await cdp.evaluate(`(() => {
-      const rows = [...document.querySelectorAll('.noterow')]
-      rows[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-      return true
-    })()`)
+    // 设置区只留标题与控件，每条下面那段解释全部去掉
+    const settings = await cdp.evaluate(`(() => ({
+      hints: document.querySelectorAll('.notelist__settings .setblock__hint').length,
+      blocks: document.querySelectorAll('.notelist__settings .setblock').length,
+      diarizeChecked: !!document.querySelector('.notelist__settings .switch input')?.checked,
+    }))()`)
+    check('设置区不再有说明文字', settings.hints === 0, `${settings.hints} 条`)
+    check('录音设置分五组', settings.blocks === 5, `${settings.blocks} 组`)
+    check('区分讲话人默认开启', settings.diarizeChecked === true, String(settings.diarizeChecked))
+
+    // 选中只由复选框负责，点整行走的是另一条路（进入工作台）
+    await cdp.evaluate(`document.querySelectorAll('.noterow__check')[0]?.click()`)
     await sleep(200)
     const onePicked = await cdp.evaluate(`(() => ({
       selected: document.querySelectorAll('.noterow.is-selected').length,
@@ -8548,24 +8554,20 @@ const scenarios = {
       checked: document.querySelectorAll('.noterow__check:checked').length,
     }))()`)
     check(
-      '单击能选中一行',
-      selectOne && onePicked.selected === 1 && onePicked.checked === 1,
+      '勾选复选框选中一行',
+      onePicked.selected === 1 && onePicked.checked === 1,
       JSON.stringify(onePicked),
     )
     check('选中后头部换成批量操作条', onePicked.title.includes('已选 1 项'), onePicked.title)
 
-    await cdp.evaluate(`(() => {
-      const rows = [...document.querySelectorAll('.noterow')]
-      rows[1]?.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
-      return true
-    })()`)
+    await cdp.evaluate(`document.querySelectorAll('.noterow__check')[1]?.click()`)
     await sleep(200)
     const twoPicked = await cdp.evaluate(`(() => ({
       selected: document.querySelectorAll('.noterow.is-selected').length,
       title: document.querySelector('.col__head .col__title')?.textContent?.trim() ?? '',
       delBtn: [...document.querySelectorAll('.col__head button')].some((b) => b.textContent.includes('删除')),
     }))()`)
-    check('Ctrl 单击能加选', twoPicked.selected === 2, JSON.stringify(twoPicked))
+    check('再勾一个就是两行', twoPicked.selected === 2, JSON.stringify(twoPicked))
     check('批量删除按钮出现', twoPicked.delBtn === true, JSON.stringify(twoPicked))
 
     await cdp.evaluate(`[...document.querySelectorAll('.col__head button')].find((b) => b.textContent.includes('取消'))?.click()`)
@@ -8592,13 +8594,21 @@ const scenarios = {
     check('操作按钮常显（不靠悬停）', Number(acts.opacity) >= 0.5, acts.opacity)
 
     await shot(cdp, 'notes-list.png')
+
+    // 单击整行直接进去（不再要求双击）
+    await cdp.evaluate(`document.querySelector('.noterow')?.click()`)
+    await sleep(500)
+    check(
+      '单击整行进入工作台',
+      (await cdp.evaluate(`!!document.querySelector('.work__foot')`)) === true,
+    )
   },
 
   async 'notes-workbench'(cdp) {
     await goto(cdp, BASE + '/?view=notes&demo=1')
     await sleep(450)
-    // 单击现在是选中，打开改到双击（与字幕条的操作习惯一致）
-    await cdp.evaluate(`document.querySelector('.noterow')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`)
+    // 列表改成单击即进入
+    await cdp.evaluate(`document.querySelector('.noterow')?.click()`)
     await sleep(500)
 
     const layout = await cdp.evaluate(`(() => {
@@ -8760,7 +8770,7 @@ const scenarios = {
       `${noteBefore} → ${noteAfter}`,
     )
 
-    // 录音态：区分还没做，段头不能报「讲话人 1」
+    // 录音态：在线区分已经给段落打过标签，段头直接报出称呼，不再等整场结束
     await cdp.evaluate(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
       pinia.get('meeting').doc.state = 'recording'
@@ -8770,7 +8780,7 @@ const scenarios = {
     const pendingText = await cdp.evaluate(
       `[...document.querySelectorAll('.mrow__speaker')].map((el) => el.textContent.trim())[0] ?? ''`,
     )
-    check('录音中的讲话人显示为待区分', pendingText === '等待区分讲话人', pendingText)
+    check('录音中已有标签就直接显示讲话人', pendingText === '主持', pendingText)
     await cdp.evaluate(`(() => {
       const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
       pinia.get('meeting').doc.state = 'closed'

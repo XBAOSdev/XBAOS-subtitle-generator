@@ -939,6 +939,113 @@ void cmdDiarize(const mj::Value &req, int64_t id) {
     SherpaOnnxDestroyOfflineSpeakerDiarization(sd);
 }
 
+/**
+ * 只算一条声纹向量。
+ *
+ * 实时纪要每落一段就要知道「这是不是刚才那个人」，不能等整场录完再做离线聚类 ——
+ * 那要几分钟，期间界面只能显示「待区分」。这里把 sherpa 的 embedding extractor
+ * 单独暴露出来，簇怎么维护由渲染进程决定（它更清楚段落的先后与时长）。
+ *
+ * extractor 按模型路径缓存：它是无状态的，加载一次要几百毫秒，每段都新建等于
+ * 每段多付一次模型加载。缓存用静态变量 + 互斥锁，引擎只有一个线程在读命令。
+ */
+void cmdEmbed(const mj::Value &req, int64_t id) {
+    auto fail = [&](const std::string &msg) {
+        mj::Writer w;
+        w.beginObject();
+        if (id >= 0) w.key("id").value(id);
+        w.key("type").value("error");
+        w.key("message").value(msg);
+        w.endObject();
+        emit(w.take());
+    };
+
+    const std::string embed_model = req.str("embedModel");
+    if (embed_model.empty()) {
+        fail("缺少声纹模型");
+        return;
+    }
+    const std::string audio_path = req.str("audio");
+    if (audio_path.empty()) {
+        fail("没有指定音频文件");
+        return;
+    }
+
+    AudioData audio;
+    std::string err;
+    if (!loadAudio16k(audio_path, audio, err)) {
+        fail("无法读取音频：" + err);
+        return;
+    }
+    if (audio.samples.empty()) {
+        fail("音频是空的");
+        return;
+    }
+
+    const double seconds = (double)audio.samples.size() / 16000.0;
+    // 半秒以内的片段算不出稳定声纹，返回错误让上层沿用上一个标签
+    if (seconds < 0.6) {
+        fail("片段太短，算不出声纹");
+        return;
+    }
+
+    static std::mutex cache_mutex;
+    static std::string cached_model;
+    static const SherpaOnnxSpeakerEmbeddingExtractor *cached = nullptr;
+
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (cached == nullptr || cached_model != embed_model) {
+        if (cached != nullptr) SherpaOnnxDestroySpeakerEmbeddingExtractor(cached);
+        cached = nullptr;
+        SherpaOnnxSpeakerEmbeddingExtractorConfig cfg;
+        std::memset(&cfg, 0, sizeof(cfg));
+        cfg.model = embed_model.c_str();
+        cfg.num_threads = (int32_t)std::max<int64_t>(1, req.integer("threads", 2));
+        cfg.debug = 0;
+        cfg.provider = "cpu";
+        cached = SherpaOnnxCreateSpeakerEmbeddingExtractor(&cfg);
+        if (cached == nullptr) {
+            fail("无法加载声纹模型，请检查模型文件是否完整");
+            return;
+        }
+        cached_model = embed_model;
+    }
+
+    const SherpaOnnxOnlineStream *stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(cached);
+    if (stream == nullptr) {
+        fail("无法创建声纹流");
+        return;
+    }
+    SherpaOnnxOnlineStreamAcceptWaveform(
+        stream, 16000, audio.samples.data(), (int32_t)audio.samples.size());
+    SherpaOnnxOnlineStreamInputFinished(stream);
+
+    if (!SherpaOnnxSpeakerEmbeddingExtractorIsReady(cached, stream)) {
+        SherpaOnnxDestroyOnlineStream(stream);
+        fail("音频不足以计算声纹");
+        return;
+    }
+
+    const float *vec = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(cached, stream);
+    const int32_t dim = SherpaOnnxSpeakerEmbeddingExtractorDim(cached);
+
+    mj::Writer w;
+    w.beginObject();
+    if (id >= 0) w.key("id").value(id);
+    w.key("type").value("embedded");
+    w.key("dim").value((int64_t)dim);
+    w.key("seconds").value(seconds);
+    w.key("vector");
+    w.beginArray();
+    for (int32_t i = 0; i < dim; ++i) w.value((double)vec[i]);
+    w.endArray();
+    w.endObject();
+    emit(w.take());
+
+    SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(vec);
+    SherpaOnnxDestroyOnlineStream(stream);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -994,6 +1101,8 @@ int main(int argc, char **argv) {
             g_job_id.store(id);
             cmdDiarize(req, id);
             g_job_id.store(-1);
+        } else if (cmd == "embed") {
+            cmdEmbed(req, id);
         } else if (cmd == "abort") {
             g_cancel.store(true);
             mj::Writer w;

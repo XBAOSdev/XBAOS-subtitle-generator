@@ -47,6 +47,10 @@ import {
   migrateSpeakerMapping,
   normalizeSpeakerIndexes,
   pruneSpeakerClusters,
+  buildTurnsFromSegments,
+  blendCentroid,
+  matchSpeaker,
+  normalizeVector,
   nextSpeakerIndex,
   pickSampleRange,
   planSpeakerMapping,
@@ -4969,6 +4973,37 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     ).merged === 0,
     '两个人各说一半，谁也不该被吞掉',
   )
+  /* ---- 在线讲话人：余弦匹配、质心滑动、由段落补 turns */
+  const base = normalizeVector([1, 0, 0, 0])
+  const near = normalizeVector([0.95, 0.1, 0, 0])
+  const far = normalizeVector([0, 0, 1, 0])
+  check('第一段没有可比的簇，要求新建', matchSpeaker(base, []) === -1)
+  check(
+    '相近声纹归入同一簇',
+    matchSpeaker(near, [{ centroid: base, seconds: 3, hits: 2 }]) === 0,
+  )
+  check(
+    '相差很远时另起一簇',
+    matchSpeaker(far, [{ centroid: base, seconds: 3, hits: 2 }]) === -1,
+    '阈值太松会把两个人粘成一个',
+  )
+  const blended = blendCentroid(base, near, 4)
+  check('质心仍是单位向量', Math.abs(Math.hypot(...blended) - 1) < 1e-6, blended.join(','))
+  check('质心朝新样本靠了一点', blended[1] > 0, blended.join(','))
+
+  const fromSegments = buildTurnsFromSegments([
+    { start: 0, end: 2, speaker: 0 },
+    { start: 2.1, end: 4, speaker: 0 },
+    { start: 4.2, end: 6, speaker: 1 },
+    { start: 9, end: 10, speaker: 0 },
+  ])
+  check(
+    '相邻同人合并成一条区间',
+    fromSegments.length === 3 && fromSegments[0].end === 4,
+    JSON.stringify(fromSegments),
+  )
+  check('换人的地方切开', fromSegments[1].speaker === 1 && fromSegments[1].start === 4.2)
+
   check(
     '短会议里说满六秒的人也保留',
     pruneSpeakerClusters(
@@ -7593,6 +7628,19 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     '纪要目录名挡掉 Windows 保留名',
     meetingSrc.includes('RESERVED_NAMES'),
     '给纪要起名 CON 会连目录都建不出来',
+  )
+  check(
+    '采集走 AudioWorklet 而不是主线程的 ScriptProcessor',
+    meetingStore.includes('audioWorklet.addModule') &&
+      meetingStore.includes('meeting-capture.js') &&
+      readText('public/meeting-capture.js').includes('registerProcessor'),
+    'ScriptProcessor 跑在主线程，界面一忙就整块丢音频',
+  )
+  check(
+    '原件与送模型的分成两份落盘',
+    meetingStore.includes('rawWav') && meetingStore.includes('feedWav') &&
+      meetingSrc.includes('temp ? `tmp/tmp-'),
+    '原件必须保持录音原始数据，只有送识别的那份才裁剪',
   )
   check(
     '拼接前校验分段路径不越界',

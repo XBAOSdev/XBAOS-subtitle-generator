@@ -22,13 +22,19 @@ import {
 import { punctuateCues } from '@/utils/punct'
 import { isLikelyHallucination } from '@/utils/hallucination'
 import { MEETING_VAD_OPTIONS } from '@/data/vadPresets'
+
 import {
   assignSpeakers,
+  blendCentroid,
+  buildTurnsFromSegments,
+  matchSpeaker,
+  normalizeVector,
   DIARIZE_MIN_SILENCE,
   DIARIZE_THRESHOLD,
   migrateSpeakerMapping,
   normalizeSpeakerIndexes,
   pruneSpeakerClusters,
+  type SpeakerClusterLike,
 } from '@/utils/speaker'
 import { encodeWav } from '@/utils/wav'
 import { joinPath, nameOf } from '@/utils/path'
@@ -42,8 +48,14 @@ import { useSettingsStore } from '@/stores/settings'
 /* ------------------------------------------------------------------ 常量 */
 
 /** 采集统一到 16k 单声道：一小时约 115MB，且引擎本来就要 16k */
-/** 音源的中文名，通知里用 */
-const SOURCE_LABEL: Record<'mic' | 'system' | 'mix', string> = {
+/**
+ * 在线讲话人：一个簇就是一个人。
+ *
+ * 离线聚类要等整场录完，几分钟内界面只能显示「待区分」。这里在每段落盘后立刻
+ * 算一条声纹向量，与已有簇比对：够像就归入并微调质心，不够像就新建一簇。
+ * 段落生成时就带着编号，播放、批注、导出全程都有标签。
+ */
+/** 音源的中文名，通知里用 */const SOURCE_LABEL: Record<'mic' | 'system' | 'mix', string> = {
   mic: '麦克风',
   system: '系统声音',
   mix: '麦克风与系统声音',
@@ -53,6 +65,8 @@ const TARGET_RATE = 16000/** VAD 帧长（30ms） */
 const FRAME = 480
 /** 连续静音超过这个长度就切段 */
 const SILENCE_CUT_SEC = 0.55
+/** 连续这么久没有声音就提醒一次（秒） */
+const SILENT_WARN_SEC = 25
 /** 强制切段的硬上限：连说不停也要落盘，否则崩溃时丢得太多 */
 const MAX_CHUNK_SEC = 90
 /** 太短的段不送识别（咳嗽、关门声） */
@@ -188,9 +202,17 @@ export const useMeetingStore = defineStore('meeting', () => {
    * 单独一个开关而不是复用 `canEdit`：将来如果做成了录音中增量区分，
    * 这里的判断要跟着变，而编辑权限的语义与它无关。
    */
+  /**
+   * 讲话人标签是否已经可信到可以直接显示。
+   *
+   * 以前只有「录完并且收尾完成」才算：那时只有离线聚类，录音中所有段落都是
+   * 「待区分」。现在改成随录随标，只要开着区分、且已经有段落拿到编号，
+   * 就该在录音过程中显示，而不是等整场结束。
+   */
   const speakersSettled = computed(() => {
     const d = doc.value
     if (!d) return false
+    if (d.segments.some((s) => typeof s.speaker === 'number')) return diarizeOn.value
     return phase.value === 'idle' && d.state === 'closed'
   })
 
@@ -222,6 +244,8 @@ export const useMeetingStore = defineStore('meeting', () => {
   const finalizeStep = ref('')
   /** 讲话人区分的进度（0–100），null 表示没在跑 */
   const diarizePercent = ref<number | null>(null)
+  /** 当前用的采集路径：worklet 优先，失败才退回 script。诊断用 */
+  const captureMode = ref<'worklet' | 'script' | ''>('')
 
   const isRecording = computed(() => phase.value === 'recording' || phase.value === 'paused')
   const statusText = computed(() => {
@@ -241,6 +265,8 @@ export const useMeetingStore = defineStore('meeting', () => {
   let ctx: AudioContext | null = null
   let streams: MediaStream[] = []
   let proc: ScriptProcessorNode | null = null
+  /** AudioWorklet 采集节点（优先路径）。为空表示回退到了 ScriptProcessor */
+  let captureNode: AudioWorkletNode | null = null
   /** 混音节点：切换音源时它不动，只换上面挂着的几路采集 */
   let mixerNode: GainNode | null = null
   let sourceNodes: MediaStreamAudioSourceNode[] = []
@@ -249,6 +275,13 @@ export const useMeetingStore = defineStore('meeting', () => {
   let scanPos = 0
   /** 当前这一轮是否处在「已经开口」的状态，用于 VAD 的迟滞判定 */
   let voiceActive = false
+  /** 连续无语音的秒数，以及这次静音是否已经提醒过 */
+  let silentSec = 0
+  let silentWarned = false
+  /** 在线讲话人的簇。编号即索引，与 segment.speaker 对齐 */
+  let profiles: SpeakerClusterLike[] = []
+  /** 上一段落在哪个簇：声纹算不出来时沿用它，避免整段丢标签 */
+  let lastSpeaker = -1
   let noiseFloor = 0.004
   let silenceSec = 0
   let chunkStartSec = 0
@@ -545,6 +578,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     return samples.subarray(0, Math.min(samples.length, end + pad))
   }
 
+  /** ScriptProcessor 的回退路径：先把多声道并成单声道，再交给共用处理 */
   function onAudio(event: AudioProcessingEvent): void {
     const input = event.inputBuffer
     const frames = input.length
@@ -554,6 +588,16 @@ export const useMeetingStore = defineStore('meeting', () => {
     for (let i = 0; i < frames; i += 1) {
       mono[i] = right ? (left[i] + right[i]) * 0.5 : left[i]
     }
+    handleSamples(mono)
+  }
+
+  /**
+   * 一段单声道 16 kHz 采样进来之后要做的事：入缓冲、跑 VAD、该切就切。
+   *
+   * 从采集节点上拆出来，两条采集路径（AudioWorklet 与回退的 ScriptProcessor）
+   * 共用同一套逻辑，不会出现「换了采集方式行为就不一样」。
+   */
+  function handleSamples(mono: Float32Array): void {
     pushSamples(mono)
 
     // ---- VAD 扫描
@@ -575,9 +619,30 @@ export const useMeetingStore = defineStore('meeting', () => {
       if (speaking) {
         voiceActive = true
         silenceSec = 0
+        silentSec = 0
+        silentWarned = false
       } else if (voiceActive && chunkLen > FRAME * 8) {
         silenceSec += FRAME / TARGET_RATE
         if (silenceSec >= SILENCE_CUT_SEC) voiceActive = false
+      }
+
+      /*
+       * 连续很久没有声音时提醒一次。
+       *
+       * 常见场景：录的是系统声音，视频被暂停或音源被切走，采集链路还在正常跑，
+       * 只是送进来的全是静音 —— 用户以为在录，事后才发现只有开头几分钟有内容。
+       * 只提醒一次，恢复有声后重新计数。
+       */
+      if (!speaking) {
+        silentSec += FRAME / TARGET_RATE
+        if (silentSec >= SILENT_WARN_SEC && !silentWarned) {
+          silentWarned = true
+          ui.notify(
+            'warning',
+            `已经 ${SILENT_WARN_SEC} 秒没有采集到声音`,
+            '检查播放器是否还在播、音源是否被切走；也可以在底栏换一个录音来源',
+          )
+        }
       }
       scanPos += FRAME
 
@@ -591,22 +656,31 @@ export const useMeetingStore = defineStore('meeting', () => {
   }
 
   function flushChunk(totalSec: number): void {
-    // 切掉尾部静音，只把真正说过话的部分落盘
+    /*
+     * 这一段切成两刀：`cutSec` 只给下一段留一点尾巴，取出来的 `raw` **不做任何处理**
+     * 就落盘 —— 它是这场录音唯一的原件，拼整段、崩溃恢复、以后重新识别都靠它。
+     *
+     * 剪尾部静音只作用于送去识别的那一份副本（写进 tmp/，识别完即删）。
+     * 原件一个字都不动：原件准不准是模型的事，不能由预处理替它决定。
+     */
     const cutSec = Math.min(totalSec, Math.max(MIN_CHUNK_SEC, totalSec - SILENCE_CUT_SEC))
     const cutSamples = Math.min(chunkLen, Math.floor(cutSec * TARGET_RATE))
     if (cutSamples < MIN_CHUNK_SEC * TARGET_RATE) return
 
     const raw = takePrefix(cutSamples)
     const trimmed = trimTrailingSilence(raw)
-    if (trimmed.length < MIN_CHUNK_SEC * TARGET_RATE) return
+    // 剪完太短就整段送去识别：宁可多带一点静音，也不能把这段从识别里丢掉
+    const feed = trimmed.length >= MIN_CHUNK_SEC * TARGET_RATE ? trimmed : raw
 
     chunkSeq += 1
     const index = chunkSeq
     const startSec = chunkStartSec
-    const seconds = trimmed.length / TARGET_RATE
+    // 时间轴按**原件长度**推进，段落偏移才对得上拼出来的整段音频
+    const seconds = raw.length / TARGET_RATE
     chunkStartSec = startSec + seconds
 
-    const wav = encodeWav({ channels: [trimmed], sampleRate: TARGET_RATE })
+    const rawWav = encodeWav({ channels: [raw], sampleRate: TARGET_RATE })
+    const feedWav = feed === raw ? rawWav : encodeWav({ channels: [feed], sampleRate: TARGET_RATE })
     const rel = `audio/chunk-${pad4(index)}.wav`
     const d = doc.value
     if (d) {
@@ -614,7 +688,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     }
     chunkCount.value = index
 
-      // 静音计数与扫描位置都随切段归零
+    // 静音计数与扫描位置都随切段归零
     silenceSec = 0
     voiceActive = false
     scanPos = Math.min(scanPos, chunkLen)
@@ -624,9 +698,9 @@ export const useMeetingStore = defineStore('meeting', () => {
       const api = bridge()
       const id = activeId.value
       if (!api || !id) return
-      await api.saveChunk(id, index, wav)
+      await api.saveChunk(id, index, rawWav)
       await persist()
-      await recognizeChunk(index, rel, startSec)
+      await recognizeChunk(index, rel, startSec, feedWav)
       pending.value = Math.max(0, pending.value - 1)
     })
   }
@@ -652,13 +726,89 @@ export const useMeetingStore = defineStore('meeting', () => {
     }
   }
 
-  async function recognizeChunk(index: number, rel: string, startSec: number): Promise<void> {
+  /**
+   * 给这一段音频定一个讲话人编号。返回 null 表示算不出来，调用方沿用上一段。
+   *
+   * 半秒以内的片段算不出稳定声纹（引擎会直接报错），这类段不新建簇，
+   * 否则「嗯」「对」这种短句每个人都会多出一个讲话人。
+   */
+  async function assignSpeaker(audio: string, seconds: number): Promise<number | null> {
+    if (!diarizeOn.value) return null
+    const engineApi = window.xbaos?.engine
+    if (!engineApi?.embed) return null
+
+    let vector: number[]
+    try {
+      const res = await engineApi.embed({ audio, threads: 2 })
+      if (!res.ok || !Array.isArray(res.vector) || res.vector.length === 0) return null
+      vector = normalizeVector(res.vector)
+    } catch {
+      return null
+    }
+
+    const best = matchSpeaker(vector, profiles)
+    if (best >= 0) {
+      const profile = profiles[best]
+      profile.centroid = blendCentroid(profile.centroid, vector, profile.hits)
+      profile.hits += 1
+      profile.seconds += seconds
+      return best
+    }
+
+    profiles.push({ centroid: vector, seconds, hits: 1 })
+    return profiles.length - 1
+  }
+
+  async function recognizeChunk(
+    index: number,
+    rel: string,
+    startSec: number,
+    feedWav?: Uint8Array,
+  ): Promise<void> {
     const engine = window.xbaos?.engine
+    const api = bridge()
+    const id = activeId.value
     const d = doc.value
     if (!engine || !d) return
     if (!(await ensureModel())) return
 
-    const audio = joinPath(dir.value, rel)
+    /*
+     * 送模型的那份写在 tmp/ 里，识别完就删。
+     *
+     * 原件（audio/chunk-XXXX.wav）从不参与识别：它要保持录音的原始数据，
+     * 一旦被别的流程覆写或裁剪，就再也拿不回真实内容。临时文件写不进去时
+     * 退回用原件识别 —— 少一层处理也要先保证这段有话。
+     */
+    const tempRel = `tmp/tmp-${pad4(index)}.wav`
+    let audio = joinPath(dir.value, rel)
+    let cleaned = false
+    if (feedWav && api && id) {
+      try {
+        await api.saveChunk(id, index, feedWav, true)
+        audio = joinPath(dir.value, tempRel)
+        cleaned = true
+      } catch {
+        // 走原件
+      }
+    }
+
+    try {
+      await runChunkRecognition(index, rel, startSec, audio, d)
+    } finally {
+      if (cleaned && api && id) await api.removeFile(id, tempRel).catch(() => {})
+    }
+  }
+
+  async function runChunkRecognition(
+    index: number,
+    rel: string,
+    startSec: number,
+    audio: string,
+    d: MeetingDoc,
+  ): Promise<void> {
+    const engine = window.xbaos?.engine
+    if (!engine) return
+
     const result = await engine.transcribe({
       taskId: `meeting-${activeId.value}-${index}`,
       audio,
@@ -676,6 +826,26 @@ export const useMeetingStore = defineStore('meeting', () => {
       throw new Error(result.message || '引擎没有返回内容')
     }
 
+    /*
+     * 整段几乎没有语音：外层 VAD 切出的这一段里，引擎自己统计的有效语音
+     * 不足 0.6 秒。这种段送去识别只会得到「Okay.」「Yeah.」这类幻觉，
+     * 整段跳过，一条都不落。
+     */
+    const speech = typeof result.speechSeconds === 'number' ? result.speechSeconds : null
+    if (speech !== null && speech < 0.6) {
+      const empty = d.chunks.find((c) => c.file === rel)
+      if (empty) empty.state = 'done'
+      await persist()
+      return
+    }
+
+    // 这一段是谁在说：算得出来就用新编号，算不出来沿用上一段
+    const piece = d.chunks.find((c) => c.file === rel)
+    const pieceSeconds = piece ? Math.max(0, piece.endSec - piece.startSec) : 0
+    const assigned = await assignSpeaker(audio, pieceSeconds)
+    if (assigned !== null) lastSpeaker = assigned
+    const speakerTag = assigned ?? (lastSpeaker >= 0 ? lastSpeaker : 0)
+
     const segments = (result.segments ?? [])
       /*
        * 先按引擎自报的置信度丢一遍。
@@ -691,7 +861,7 @@ export const useMeetingStore = defineStore('meeting', () => {
         start: Number((seg.start + startSec).toFixed(3)),
         end: Number((seg.end + startSec).toFixed(3)),
         text: (seg.text ?? '').trim(),
-        speaker: 0,
+        speaker: speakerTag,
       }))
       .filter((seg) => seg.text && seg.end > seg.start)
       // 没有语音的片段会被模型编成「(音乐)」或一整句日语，别让它进纪要
@@ -725,6 +895,11 @@ export const useMeetingStore = defineStore('meeting', () => {
     chunkLen = 0
     scanPos = 0
     silenceSec = 0
+    silentSec = 0
+    silentWarned = false
+    // 新的一场录音：讲话人簇从头开始
+    profiles = []
+    lastSpeaker = -1
     noiseFloor = 0.004
     chunkBuf = new Float32Array(TARGET_RATE * 30)
     elapsed.value = 0
@@ -792,6 +967,21 @@ export const useMeetingStore = defineStore('meeting', () => {
     const target = mixerNode
     if (!target) return
     for (const stream of next) {
+      /*
+       * 音轨断开会悄无声息地变成「一直在录静音」。
+       *
+       * 系统声音尤其容易断：用户点了「停止共享」、把那个窗口关了、或者播放器
+       * 切走了输出设备，采集循环照常跑，送进来的全是零。用户以为在录，
+       * 事后才发现只有开头几分钟有内容。这里主动报一句。
+       */
+      for (const track of stream.getAudioTracks()) {
+        track.addEventListener('ended', () => {
+          if (!isRecording.value) return
+          // 自己调用 stop() 也会触发 ended，那种不算断开
+          if (!streams.includes(stream)) return
+          ui.notify('warning', '录音来源已断开', '之后不会有声音写入，请在底栏切换音源或重新开始')
+        })
+      }
       const node = ctx?.createMediaStreamSource(stream)
       if (!node) continue
       node.connect(target)
@@ -810,8 +1000,10 @@ export const useMeetingStore = defineStore('meeting', () => {
       }
     }
     sourceNodes = []
-    streams.forEach((stream) => stream.getTracks().forEach((track) => track.stop()))
+    // 先把引用清掉，`ended` 回调据此判断这次停是自己发起的
+    const previous = streams
     streams = []
+    previous.forEach((stream) => stream.getTracks().forEach((track) => track.stop()))
   }
 
   async function openStream(source: 'mic' | 'system' | 'mix'): Promise<void> {
@@ -819,25 +1011,53 @@ export const useMeetingStore = defineStore('meeting', () => {
 
     const audioCtx = new AudioContext({ sampleRate: TARGET_RATE })
     await audioCtx.resume()
+    /*
+     * 设备切换、系统休眠、独占独占被抢走，都会把上下文挂起。挂起期间
+     * 一个样本都不会进来，而录音看着还在跑 —— 这就是「中间一段凭空消失」。
+     */
+    audioCtx.addEventListener('statechange', () => {
+      if (audioCtx.state === 'suspended' && isRecording.value) void audioCtx.resume()
+    })
+
     const mixer = audioCtx.createGain()
     mixer.gain.value = 1
 
     ctx = audioCtx
     mixerNode = mixer
 
-    const processor = audioCtx.createScriptProcessor(4096, 2, 1)
-    processor.channelCount = 2
-    processor.channelCountMode = 'explicit'
-    processor.channelInterpretation = 'speakers'
-    mixer.connect(processor)
     // ScriptProcessor 只有连到 destination 才会被拉数据；经 0 增益转一道，别出声
     const mute = audioCtx.createGain()
     mute.gain.value = 0
-    processor.connect(mute)
-    mute.connect(audioCtx.destination)
 
-    processor.onaudioprocess = onAudio
-    proc = processor
+    let worklet: AudioWorkletNode | null = null
+    try {
+      // 放在 public/ 下原样拷贝：走打包会被内联成 data URI，而 CSP 不允许
+      await audioCtx.audioWorklet.addModule(`${import.meta.env.BASE_URL}meeting-capture.js`)
+      worklet = new AudioWorkletNode(audioCtx, 'meeting-capture')
+      worklet.port.onmessage = (event) => {
+        if (event.data instanceof Float32Array) handleSamples(event.data)
+      }
+      mixer.connect(worklet)
+      worklet.connect(mute)
+      mute.connect(audioCtx.destination)
+      captureNode = worklet
+      proc = null
+      captureMode.value = 'worklet'
+    } catch {
+      // 拿不到 worklet 就退回旧路径：会丢帧，但至少还能录
+      worklet = null
+      const processor = audioCtx.createScriptProcessor(4096, 2, 1)
+      processor.channelCount = 2
+      processor.channelCountMode = 'explicit'
+      processor.channelInterpretation = 'speakers'
+      mixer.connect(processor)
+      processor.connect(mute)
+      mute.connect(audioCtx.destination)
+      processor.onaudioprocess = onAudio
+      proc = processor
+      captureNode = null
+      captureMode.value = 'script'
+    }
 
     attachStreams(collected)
   }
@@ -912,6 +1132,12 @@ export const useMeetingStore = defineStore('meeting', () => {
 
   function teardownCapture(): void {
     stopTimer()
+    if (captureNode) {
+      // 先让处理器停下，再断开；不然它还会往主线程抛最后几块
+      captureNode.port.postMessage('stop')
+      captureNode.disconnect()
+      captureNode = null
+    }
     if (proc) {
       proc.onaudioprocess = null
       proc.disconnect()
@@ -1041,20 +1267,17 @@ export const useMeetingStore = defineStore('meeting', () => {
     // 标点：只对纪要生效，普通字幕不加
     d.segments = punctuateCues(d.segments)
 
-    if (diarizeOn.value && d.audio) {
-      finalizeStep.value = '正在区分讲话人'
-      const diarized = await runDiarize(d, id)
-      finalizeStep.value = ''
-      if (diarized.ok) {
-        ui.notify(
-          'info',
-          `已区分 ${diarized.speakers} 位讲话人`,
-          '在段落的称呼上点一下可以改名',
-        )
-      } else {
-        ui.notify('warning', '讲话人区分未完成', diarized.message)
-      }
-    }
+    /*
+     * 讲话人在录音过程中已经逐段标好了，这里不再跑一次离线聚类。
+     *
+     * 离线聚类要把整段重扫一遍，一小时会议在 CPU 上要几分钟；而在线标签已经
+     * 覆盖了绝大多数段落，只有「声纹算不出来」的短句会沿用上一段。
+     * 需要更准的结果时，工作台右上角有「重新区分」可以手动重跑。
+     *
+     * 这里只把段落标签整理成 speakerTurns：列表页按它显示人数，
+     * 播放与导出靠它做「当前谁在说」。
+     */
+    d.speakerTurns = buildTurnsFromSegments(d.segments)
 
     d.state = 'closed'
     await persist()
@@ -1503,6 +1726,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     statusText,
     finalizeStep,
     diarizePercent,
+    captureMode,
     abortDiarize,
     startRecording,
     pause,

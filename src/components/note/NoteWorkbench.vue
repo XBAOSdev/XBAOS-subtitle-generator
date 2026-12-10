@@ -9,7 +9,7 @@
  *
  * 底栏两态：录音时是计时与暂停/终止，结束后原位变成播放控制与导出。
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMeetingStore } from '@/stores/meeting'
 import Icon from '@/components/Icon.vue'
 import ImageViewer from '@/components/note/ImageViewer.vue'
@@ -17,6 +17,34 @@ import type { Paragraph } from '@/utils/paragraphs'
 import type { MeetingNote } from '@/types/meeting'
 
 const meeting = useMeetingStore()
+
+/*
+ * 采集指示的平滑跟随。
+ *
+ * store 里的 `level` 跟着音频回调的缓冲周期走，每两三百毫秒才更新一次，
+ * 直接绑上去线会一跳一跳的。这里用 rAF 做指数缓动：每一帧朝目标靠一点，
+ * 伸缩看起来才是连续的。
+ */
+const meterLevel = ref(0)
+let meterRaf = 0
+
+function pumpMeter(): void {
+  const target = meeting.isRecording ? Math.min(1, Math.max(0, meeting.level)) : 0
+  meterLevel.value += (target - meterLevel.value) * 0.16
+  if (meterLevel.value < 0.001) meterLevel.value = 0
+  meterRaf = requestAnimationFrame(pumpMeter)
+}
+
+onMounted(() => {
+  meterRaf = requestAnimationFrame(pumpMeter)
+})
+
+onBeforeUnmount(() => {
+  cancelAnimationFrame(meterRaf)
+})
+
+/** 线宽 0 到 100%，以中央为锚点向两侧伸展 */
+const meterWidth = computed(() => `${(meterLevel.value * 100).toFixed(1)}%`)
 
 const audioEl = ref<HTMLAudioElement | null>(null)
 const playing = ref(false)
@@ -467,6 +495,16 @@ onBeforeUnmount(() => {
     </div>
 
     <footer class="work__foot">
+      <!--
+        采集指示：一条从中间向两侧伸展的白线，长度跟着输入电平走。
+        它不占任何布局空间，但能一眼看出「软件现在到底有没有在收到声音」。
+      -->
+      <span
+        v-if="meeting.isRecording"
+        class="work__meter"
+        :style="{ width: meterWidth }"
+        aria-hidden="true"
+      />
       <template v-if="meeting.isRecording || meeting.phase === 'finishing'">
         <!-- 录音中也能换音源：会议里临时切到系统声音（放一段录音）是常事 -->
         <span v-if="meeting.phase !== 'finishing'" class="work__srcs">
@@ -1038,6 +1076,7 @@ onBeforeUnmount(() => {
 }
 
 .work__foot {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -1046,6 +1085,23 @@ onBeforeUnmount(() => {
   padding: 0 var(--space-6);
   border-top: 1px solid var(--color-border);
   background: var(--color-bg-surface);
+}
+
+/*
+ * 采集指示：压在底栏上边缘的一条细线，以中央为锚点向两侧伸展。
+ * 不参与布局（absolute），所以无论底栏是录音态还是播放态都占同一个位置。
+ */
+.work__meter {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  height: 1px;
+  transform: translateX(-50%);
+  background: var(--color-text-primary);
+  opacity: 0.6;
+  border-radius: 1px;
+  pointer-events: none;
+  will-change: width;
 }
 
 .rec {

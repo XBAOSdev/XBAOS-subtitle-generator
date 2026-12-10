@@ -187,8 +187,17 @@ export interface DiarizeOptions {
   threads?: number
 }
 
-/** `engine:diarize` 返回 */
-export interface DiarizeResult {
+/** `engine:embed` 返回：一条声纹向量 */
+export interface EngineEmbedResult {
+  ok: boolean
+  /** 向量维度（3D-Speaker 通常是 192） */
+  dim: number
+  /** 参与计算的有效时长，秒 */
+  seconds: number
+  vector: number[]
+}
+
+/** `engine:diarize` 返回 */export interface DiarizeResult {
   ok: boolean
   spans: DiarizationSpan[]
   /** 音频时长，秒 */
@@ -612,7 +621,15 @@ export interface XbaosBridge {
     read: (id: string) => Promise<{ id: string; dir: string; doc: MeetingDoc }>
     write: (id: string, doc: MeetingDoc) => Promise<{ ok: boolean }>
     /** 录音分段落盘。data 为 16kHz 单声道 16 位 WAV 的字节 */
-    saveChunk: (id: string, index: number, data: Uint8Array) => Promise<{ rel: string; bytes: number }>
+    /** temp 为真时写到 tmp/：剪过尾部静音、送去识别的那一份，用完即删 */
+    saveChunk: (
+      id: string,
+      index: number,
+      data: Uint8Array,
+      temp?: boolean,
+    ) => Promise<{ rel: string; bytes: number }>
+    /** 删项目内的一个文件（临时副本用） */
+    removeFile: (id: string, rel: string) => Promise<{ ok: boolean }>
     /** 拼整段并清掉分段。files 按顺序给出相对路径 */
     mergeChunks: (id: string, files: string[]) => Promise<{ audio: string; seconds: number; bytes: number }>
     saveAsset: (id: string, data: Uint8Array, ext: string) => Promise<{ rel: string; bytes: number }>
@@ -864,6 +881,8 @@ export interface XbaosBridge {
     transcribe: (opts: TranscribeOptions) => Promise<TranscribeResult>
     /** 说话人分离。与当前识别模型无关，两套架构都能用 */
     diarize: (opts: DiarizeOptions) => Promise<DiarizeResult>
+    /** 单条声纹向量：实时纪要逐段给讲话人打标签 */
+    embed: (opts: { audio: string; threads?: number }) => Promise<EngineEmbedResult>
     onDiarizeProgress: (cb: (payload: { taskId: string | null; percent: number }) => void) => () => void
     abort: () => Promise<{ ok: boolean }>
     onStream: (cb: (payload: EngineStreamEvent) => void) => () => void
