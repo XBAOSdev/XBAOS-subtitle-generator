@@ -62,6 +62,36 @@ interface Piece {
   edited: boolean
 }
 
+/**
+ * 句末标点。逗号与顿号不算 —— 口语里它们太密，按逗号切会把一句话剁成三四段，
+ * 每段又短到算不出稳定声纹，反而让讲话人更不准。
+ */
+const CLAUSE_END = /[。！？；!?;]/
+
+/**
+ * 按句末标点切成若干短句，标点跟着前一句走。
+ *
+ * 段落展示用不到它（段落是按讲话人与字数合并的），它服务于讲话人：
+ * 一段连续讲话里换了人，往往只有「句号」这个线索能把两半分开。
+ */
+export function splitByClause(text: string): string[] {
+  const value = (text ?? '').trim()
+  if (!value) return []
+  const out: string[] = []
+  let buffer = ''
+  for (const ch of value) {
+    buffer += ch
+    if (CLAUSE_END.test(ch)) {
+      const piece = buffer.trim()
+      if (piece) out.push(piece)
+      buffer = ''
+    }
+  }
+  const tail = buffer.trim()
+  if (tail) out.push(tail)
+  return out
+}
+
 /** 把文本按时间比例切成 n 段，尽量不切在英文单词中间 */
 export function splitTextByRatios(text: string, ratios: number[]): string[] {
   if (ratios.length <= 1) return [text]

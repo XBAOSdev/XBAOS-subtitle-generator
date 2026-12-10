@@ -9,7 +9,7 @@
  *
  * 底栏两态：录音时是计时与暂停/终止，结束后原位变成播放控制与导出。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMeetingStore } from '@/stores/meeting'
 import Icon from '@/components/Icon.vue'
 import ImageViewer from '@/components/note/ImageViewer.vue'
@@ -37,10 +37,12 @@ function pumpMeter(): void {
 
 onMounted(() => {
   meterRaf = requestAnimationFrame(pumpMeter)
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
 })
 
 onBeforeUnmount(() => {
   cancelAnimationFrame(meterRaf)
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
 })
 
 /** 线宽 0 到 100%，以中央为锚点向两侧伸展 */
@@ -56,7 +58,7 @@ const editText = ref('')
 const composerKey = ref<string | null>(null)
 const composerText = ref('')
 const dropKey = ref<string | null>(null)
-const speakerEdit = ref<{ index: number; text: string } | null>(null)
+const speakerPanel = ref<{ key: string; index: number; text: string } | null>(null)
 const imageInput = ref<HTMLInputElement | null>(null)
 const imageTarget = ref(0)
 
@@ -156,15 +158,156 @@ function cancelEdit(): void {
   editingKey.value = null
 }
 
-function startSpeaker(index: number): void {
-  speakerEdit.value = { index, text: meeting.speakerName(index) }
+/**
+ * 点讲话人打开的小面板：上面改名，下面把**这一段**换成别的讲话人。
+ *
+ * 改名改的是这个编号在全篇里的称呼；换人只动当前段落覆盖的那几条 segment。
+ * 两件事放在同一个浮层里，是因为用户点下去的意图本来就是「这里显示的人不对」。
+ */
+function openSpeakerPanel(p: Paragraph): void {
+  speakerPanel.value = { key: p.key, index: p.speaker, text: meeting.speakerName(p.speaker) }
 }
 
-function commitSpeaker(): void {
-  const hit = speakerEdit.value
-  speakerEdit.value = null
-  if (!hit) return
-  meeting.renameSpeaker(hit.index, hit.text)
+function commitSpeakerPanel(): void {
+  const panel = speakerPanel.value
+  speakerPanel.value = null
+  if (!panel) return
+  const name = panel.text.trim()
+  if (name && name !== meeting.speakerName(panel.index)) meeting.renameSpeaker(panel.index, name)
+}
+
+function switchSpeaker(p: Paragraph, speaker: number): void {
+  speakerPanel.value = null
+  if (p.speaker === speaker) return
+  meeting.setParagraphSpeaker(p.key, speaker)
+}
+
+/* ---------------------------------------------------------------- 搜索 */
+
+const searchQuery = ref('')
+const searchOpen = ref(false)
+/** 跳转后短暂高亮的那一段 */
+const hitKey = ref('')
+
+interface SearchHit {
+  key: string
+  time: number
+  text: string
+  kind: '段落' | '批注' | '讲话人'
+}
+
+const searchHits = computed<SearchHit[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return []
+  const out: SearchHit[] = []
+  for (const p of paragraphs.value) {
+    if (p.text.toLowerCase().includes(q)) {
+      out.push({ key: p.key, time: p.start, text: p.text, kind: '段落' })
+    }
+  }
+  for (const note of meeting.doc?.notes ?? []) {
+    if ((note.text ?? '').toLowerCase().includes(q)) {
+      out.push({ key: '', time: note.at, text: note.text, kind: '批注' })
+    }
+  }
+  for (const sp of meeting.speakerIndexes) {
+    const name = meeting.speakerName(sp)
+    if (!name.toLowerCase().includes(q)) continue
+    const first = paragraphs.value.find((p) => p.speaker === sp)
+    if (first) out.push({ key: first.key, time: first.start, text: name, kind: '讲话人' })
+  }
+  return out.sort((a, b) => a.time - b.time).slice(0, 40)
+})
+
+function jumpTo(hit: SearchHit): void {
+  searchOpen.value = false
+  searchQuery.value = ''
+  if (!hit.key) return
+  // 跳转要离开跟尾状态，否则下一次新内容进来会被拽回去
+  followTail.value = false
+  nextTick(() => {
+    const el = bodyEl.value?.querySelector<HTMLElement>(`[data-key="${hit.key}"]`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    hitKey.value = hit.key
+    window.setTimeout(() => {
+      if (hitKey.value === hit.key) hitKey.value = ''
+    }, 1800)
+  })
+}
+
+/* ---------------------------------------------------------------- 跟随滚动 */
+
+const bodyEl = ref<HTMLElement | null>(null)
+/** 是否跟着新内容往下走。用户往上滑一下就关掉，自己滑回底部再打开 */
+const followTail = ref(true)
+/** 只有录音中、且用户已经往上翻时，才需要那个「回到最新」的按钮 */
+const showJump = computed(() => !followTail.value && meeting.isRecording)
+
+const NEAR_BOTTOM = 96
+
+function syncFollow(): void {
+  const el = bodyEl.value
+  if (!el) return
+  const gap = el.scrollHeight - el.scrollTop - el.clientHeight
+  followTail.value = gap <= NEAR_BOTTOM
+}
+
+function scrollToTail(smooth = false): void {
+  const el = bodyEl.value
+  if (!el) return
+  el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+  followTail.value = true
+}
+
+/** 刚出现过的段落 key。只给它们播入场动画，播完就摘掉 —— 一直挂着 filter 会形成层叠上下文 */
+const liveKeys = ref<string[]>([])
+
+watch(
+  () => paragraphs.value.map((p) => p.key),
+  (keys, previous) => {
+    if (!meeting.isRecording) return
+    const fresh = keys.filter((key) => !(previous ?? []).includes(key))
+    if (!fresh.length) return
+    liveKeys.value = [...liveKeys.value, ...fresh]
+    window.setTimeout(() => {
+      liveKeys.value = liveKeys.value.filter((key) => !fresh.includes(key))
+    }, 700)
+  },
+)
+
+/** 段落增加或变长都要跟：同一段合并进新句子时长度也会变 */
+watch(
+  () => paragraphs.value.reduce((n, p) => n + p.text.length, 0),
+  () => {
+    if (!meeting.isRecording || !followTail.value) return
+    nextTick(() => scrollToTail(false))
+  },
+)
+
+/**
+ * 点空白就提交。
+ *
+ * 编辑态只靠 `blur` 不够：点不可获焦的容器不会触发，用户就会带着一段没保存的
+ * 输入去做别的事。这里在捕获阶段拦一次，凡是点在编辑控件之外，一律当作「保存」。
+ */
+function onDocumentPointerDown(event: PointerEvent): void {
+  const el = event.target as HTMLElement | null
+  if (!el) return
+  if (speakerPanel.value && !el.closest('.speakerpanel') && !el.closest('.mrow__speaker')) {
+    commitSpeakerPanel()
+  }
+  if (composerKey.value && !el.closest('.composer')) {
+    const target = paragraphs.value.find((p) => p.key === composerKey.value)
+    if (target) submitComposer(target)
+    else composerKey.value = null
+  }
+  if (searchOpen.value && !el.closest('.work__search')) searchOpen.value = false
+  if (noteEditSeq.value !== null && !el.closest('.notecard')) {
+    const target = (meeting.doc?.notes ?? []).find((n) => n.seq === noteEditSeq.value)
+    if (target) commitNoteEdit(target)
+    else noteEditSeq.value = null
+  }
 }
 
 /* ---------------------------------------------------------------- 批注 */
@@ -306,6 +449,31 @@ onBeforeUnmount(() => {
         <Icon name="download" :size="13" />
         导出报告
       </button>
+
+      <!-- 搜索放在最右：它是这一栏里最不需要看、但最常用的入口 -->
+      <div class="work__search" @pointerdown.stop>
+        <Icon name="search" :size="13" />
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="搜索内容"
+          spellcheck="false"
+          @focus="searchOpen = true"
+        />
+        <div v-if="searchOpen && searchQuery.trim()" class="work__search-list">
+          <button
+            v-for="hit in searchHits"
+            :key="hit.kind + hit.time"
+            type="button"
+            class="work__search-item"
+            @click="jumpTo(hit)"
+          >
+            <span class="work__search-kind">{{ hit.kind }}</span>
+            <span class="work__search-text">{{ hit.text }}</span>
+          </button>
+          <p v-if="!searchHits.length" class="work__search-empty">没有匹配的内容</p>
+        </div>
+      </div>
     </header>
 
     <div v-if="meeting.recovery" class="work__banner">
@@ -318,7 +486,7 @@ onBeforeUnmount(() => {
       <button type="button" class="is-quiet" @click="meeting.discardRecovery()">丢弃分段</button>
     </div>
 
-    <div class="work__body">
+    <div ref="bodyEl" class="work__body" @scroll.passive="syncFollow">
       <div v-if="!paragraphs.length" class="work__empty">
         <template v-if="meeting.isRecording">
           <Icon name="wave" :size="22" />
@@ -332,36 +500,69 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <div v-for="p in paragraphs" :key="p.key" class="mrow">
+      <div
+        v-for="p in paragraphs"
+        :key="p.key"
+        class="mrow"
+        :data-key="p.key"
+        :class="{ 'is-live': liveKeys.includes(p.key), 'is-hit': hitKey === p.key }",
+      >
         <div class="mrow__text">
           <div class="mrow__head">
             <button class="mrow__time" type="button" :title="'跳到 ' + clock(p.start)" @click="seek(p.start)">
               {{ clock(p.start) }}
             </button>
-            <input
-              v-if="speakerEdit && speakerEdit.index === p.speaker"
-              v-model="speakerEdit.text"
-              class="mrow__speaker-edit"
-              @keydown.enter.prevent="commitSpeaker"
-              @keydown.esc.prevent="speakerEdit = null"
-              @blur="commitSpeaker"
-            />
-            <button
-              v-else-if="meeting.speakersSettled"
-              class="mrow__speaker"
-              type="button"
-              :title="'改名（当前：' + meeting.speakerName(p.speaker) + '）'"
-              @click="startSpeaker(p.speaker)"
-            >
-              {{ meeting.speakerName(p.speaker) }}
-            </button>
-            <!--
-              区分是结束时一次做完的。在那之前每条段落的 speaker 都还是 0，
-              照它显示「讲话人 1」等于告诉用户「这场会只有一个人说话」。
-            -->
-            <span v-else class="mrow__speaker is-pending" title="讲话人在录音结束后统一区分">
-              等待区分讲话人
-            </span>
+            <div class="mrow__who">
+              <!--
+                区分是结束时一次做完的。在那之前每条段落的 speaker 都还是 0，
+                照它显示「讲话人 1」等于告诉用户「这场会只有一个人说话」。
+              -->
+              <span v-if="!meeting.speakersSettled" class="mrow__speaker is-pending">
+                等待区分讲话人
+              </span>
+              <button
+                v-else
+                class="mrow__speaker"
+                type="button"
+                :class="{ 'is-open': speakerPanel?.key === p.key }"
+                :title="'改名，或把这一段换成别的讲话人'"
+                @click.stop="openSpeakerPanel(p)"
+              >
+                {{ meeting.speakerName(p.speaker) }}
+              </button>
+
+              <div
+                v-if="speakerPanel?.key === p.key"
+                class="speakerpanel"
+                @click.stop
+                @pointerdown.stop
+              >
+                <input
+                  v-model="speakerPanel.text"
+                  class="speakerpanel__input"
+                  placeholder="改名字"
+                  @keydown.enter.prevent="commitSpeakerPanel"
+                  @keydown.esc.prevent="speakerPanel = null"
+                />
+                <template v-if="meeting.speakerIndexes.length > 1">
+                  <span class="speakerpanel__label">这一段改成</span>
+                  <div class="speakerpanel__list">
+                    <button
+                      v-for="sp in meeting.speakerIndexes"
+                      :key="sp"
+                      class="speakerpanel__item"
+                      type="button"
+                      :class="{ 'is-on': sp === p.speaker }"
+                      @click="switchSpeaker(p, sp)"
+                    >
+                      <span class="speakerpanel__dot" />
+                      <span class="speakerpanel__name">{{ meeting.speakerName(sp) }}</span>
+                      <Icon v-if="sp === p.speaker" name="check" :size="12" class="speakerpanel__tick" />
+                    </button>
+                  </div>
+                </template>
+              </div>
+            </div>
             <span v-if="p.edited" class="mrow__edited">已改</span>
 
             <span class="mrow__tools">
@@ -494,6 +695,23 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!--
+      用户往上翻看历史时，新内容还在往下长。这个按钮让他一键回到最新，
+      从底栏上方飞入，录音结束就不再出现。
+    -->
+    <Transition name="jump">
+      <button
+        v-if="showJump"
+        class="work__jump"
+        type="button"
+        title="回到最新"
+        aria-label="回到最新"
+        @click="scrollToTail(true)"
+      >
+        <Icon name="chevron-down" :size="16" />
+      </button>
+    </Transition>
+
     <footer class="work__foot">
       <!--
         采集指示：一条从中间向两侧伸展的白线，长度跟着输入电平走。
@@ -608,11 +826,156 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .work {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--color-bg-base);
+}
+
+.work__search {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 26px;
+  width: 200px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-inset);
+  color: var(--color-text-tertiary);
+}
+
+.work__search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: var(--color-text-primary);
+  font-size: 11px;
+  outline: none;
+}
+
+.work__search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--color-accent-border);
+}
+
+.work__search-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 4;
+  width: 320px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  box-shadow: var(--shadow-md), inset 0 0 0 1px var(--color-border);
+}
+
+.work__search-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 5px var(--space-2);
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+.work__search-item:hover {
+  background: var(--color-bg-hover);
+}
+
+.work__search-kind {
+  flex: none;
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+}
+
+.work__search-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work__search-empty {
+  margin: 0;
+  padding: var(--space-2);
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+/* 跳转后的短暂高亮，帮眼睛落到正确的位置 */
+.mrow.is-hit {
+  background: var(--color-accent-subtle);
+  border-radius: var(--radius-md);
+}
+
+/* 新段落入场：模糊到清晰、略向上浮一点，与官网首页大标题的入场是同一个意思 */
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    filter: blur(7px);
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+/*
+ * 用 backwards 而不是 both：both 会把 to 帧的 filter 一直保留在元素上，
+ * 而带 filter 的元素会形成层叠上下文 —— 后面的段落于是压在讲话人浮层之上，
+ * 浮层既看不见也点不到。backwards 只在动画播放期间生效，结束后元素回到
+ * 自身样式（没有 filter），层叠上下文随之消失。
+ */
+.mrow.is-live {
+  animation: rowIn 520ms var(--ease-out) backwards;
+}
+
+/* 往上翻看历史时出现的「回到最新」 */
+.work__jump {
+  position: absolute;
+  left: 50%;
+  bottom: calc(44px + var(--space-4));
+  transform: translateX(-50%);
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--color-bg-raised);
+  color: var(--color-text-secondary);
+  box-shadow: var(--shadow-md), inset 0 0 0 1px var(--color-border);
+  z-index: 2;
+}
+
+.work__jump:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.jump-enter-active,
+.jump-leave-active {
+  transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out);
+}
+
+.jump-enter-from,
+.jump-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(18px);
 }
 
 .work__head {
@@ -723,6 +1086,110 @@ onBeforeUnmount(() => {
   max-width: 420px;
   font-size: 11px;
   line-height: 1.7;
+}
+
+/* 讲话人的下拉浮层：上面改名，下面竖直列出可切换的讲话人 */
+.mrow__who {
+  position: relative;
+  flex: none;
+}
+
+.mrow__speaker.is-open {
+  color: var(--color-text-primary);
+}
+
+.speakerpanel {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 3;
+  width: 200px;
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 38%), inset 0 0 0 1px var(--color-border);
+}
+
+.speakerpanel__input {
+  height: 26px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg-inset);
+  color: var(--color-text-primary);
+  font-size: 11px;
+  outline: none;
+}
+
+.speakerpanel__input:focus {
+  border-color: var(--color-accent-border);
+}
+
+.speakerpanel__label {
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+}
+
+/* 竖直列表、每项一行：横排那版一多就撑爆浮层，也看不出哪个是当前 */
+.speakerpanel__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 208px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: 2px;
+}
+
+.speakerpanel__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 26px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  text-align: left;
+}
+
+.speakerpanel__item:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.speakerpanel__item.is-on {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.speakerpanel__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border-strong);
+}
+
+.speakerpanel__item.is-on .speakerpanel__dot {
+  background: var(--color-text-primary);
+  border-color: var(--color-text-primary);
+}
+
+.speakerpanel__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speakerpanel__tick {
+  flex: none;
+  color: var(--color-text-tertiary);
 }
 
 .mrow {

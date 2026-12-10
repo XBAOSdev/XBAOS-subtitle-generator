@@ -60,7 +60,12 @@ import {
 } from '../src/utils/speaker'
 import { buildWrapWords } from '../src/utils/wrapWords'
 import { isQuestion, punctuateCues } from '../src/utils/punct'
-import { deriveParagraphs, splitTextByRatios, type MeetingSegment } from '../src/utils/paragraphs'
+import {
+  deriveParagraphs,
+  splitByClause,
+  splitTextByRatios,
+  type MeetingSegment,
+} from '../src/utils/paragraphs'
 import { buildZip, crc32 } from '../src/utils/docx/zip'
 import { buildDocx, escapeXml } from '../src/utils/docx/docx'
 import { buildMeetingReport } from '../src/utils/docx/report'
@@ -4973,6 +4978,20 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     ).merged === 0,
     '两个人各说一半，谁也不该被吞掉',
   )
+  /* ---- 按句末标点切句（逐句认人的前提） */
+  check(
+    '按句末标点切句',
+    JSON.stringify(splitByClause('5070开太贵了呀。说实话已经够了！嗯，对？')) ===
+      JSON.stringify(['5070开太贵了呀。', '说实话已经够了！', '嗯，对？']),
+    JSON.stringify(splitByClause('5070开太贵了呀。说实话已经够了！嗯，对？')),
+  )
+  check(
+    '逗号不切：口语里太密，切碎之后声纹算不稳',
+    splitByClause('嗯，对，还是没用，').length === 1,
+    JSON.stringify(splitByClause('嗯，对，还是没用，')),
+  )
+  check('没有标点时原样一条', splitByClause('就是这样').length === 1)
+
   /* ---- 在线讲话人：余弦匹配、质心滑动、由段落补 turns */
   const base = normalizeVector([1, 0, 0, 0])
   const near = normalizeVector([0.95, 0.1, 0, 0])
@@ -5003,6 +5022,19 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     JSON.stringify(fromSegments),
   )
   check('换人的地方切开', fromSegments[1].speaker === 1 && fromSegments[1].start === 4.2)
+
+  check(
+    '换人时段落必须断开',
+    deriveParagraphs(
+      [
+        { id: 'a', start: 0, end: 2, text: '第一句。', speaker: 0 },
+        { id: 'b', start: 2, end: 4, text: '第二句。', speaker: 1 },
+      ],
+      [],
+      120,
+    ).length === 2,
+    '两个人说同一段话被合并成一段，正是「一句话里有别人」的来源',
+  )
 
   check(
     '短会议里说满六秒的人也保留',

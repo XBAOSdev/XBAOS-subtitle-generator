@@ -20,6 +20,7 @@ import {
   type Paragraph,
 } from '@/utils/paragraphs'
 import { punctuateCues } from '@/utils/punct'
+import { splitByClause } from '@/utils/paragraphs'
 import { isLikelyHallucination } from '@/utils/hallucination'
 import { MEETING_VAD_OPTIONS } from '@/data/vadPresets'
 
@@ -220,6 +221,32 @@ export const useMeetingStore = defineStore('meeting', () => {
     const map = doc.value?.speakers?.mapping ?? {}
     const named = map[String(index)]
     return named && named.trim() ? named.trim() : `讲话人 ${index + 1}`
+  }
+
+  /** 这场会里已经出现过的讲话人编号，升序 */
+  const speakerIndexes = computed<number[]>(() => {
+    const set = new Set<number>()
+    for (const seg of doc.value?.segments ?? []) set.add(Number(seg.speaker) || 0)
+    for (const turn of doc.value?.speakerTurns ?? []) set.add(Number(turn.speaker) || 0)
+    return [...set].sort((a, b) => a - b)
+  })
+
+  /**
+   * 把一整段换成另一个讲话人。
+   *
+   * 段落是若干条 segment 合并出来的，只改「当前这一条」的话，下一次按讲话人
+   * 重新分组时它又会被拆出去 —— 所以按段落覆盖的 segmentIds 整批改。
+   * turns 同步重算：列表页的人数与播放高亮都读它。
+   */
+  function setParagraphSpeaker(key: string, speaker: number): void {
+    const d = doc.value
+    if (!d) return
+    const paragraph = paragraphs.value.find((item) => item.key === key)
+    if (!paragraph) return
+    const ids = new Set(paragraph.segmentIds)
+    d.segments = d.segments.map((seg) => (ids.has(seg.id) ? { ...seg, speaker } : seg))
+    d.speakerTurns = buildTurnsFromSegments(d.segments)
+    void persist()
   }
 
   function renameSpeaker(index: number, name: string): void {
@@ -732,6 +759,20 @@ export const useMeetingStore = defineStore('meeting', () => {
    * 半秒以内的片段算不出稳定声纹（引擎会直接报错），这类段不新建簇，
    * 否则「嗯」「对」这种短句每个人都会多出一个讲话人。
    */
+  /** 把一条声纹落到簇上：够像就归入并微调质心，否则新建。返回簇编号 */
+  function applyVector(vector: number[], seconds: number): number {
+    const best = matchSpeaker(vector, profiles)
+    if (best >= 0) {
+      const profile = profiles[best]
+      profile.centroid = blendCentroid(profile.centroid, vector, profile.hits)
+      profile.hits += 1
+      profile.seconds += seconds
+      return best
+    }
+    profiles.push({ centroid: vector, seconds, hits: 1 })
+    return profiles.length - 1
+  }
+
   async function assignSpeaker(audio: string, seconds: number): Promise<number | null> {
     if (!diarizeOn.value) return null
     const engineApi = window.xbaos?.engine
@@ -746,17 +787,7 @@ export const useMeetingStore = defineStore('meeting', () => {
       return null
     }
 
-    const best = matchSpeaker(vector, profiles)
-    if (best >= 0) {
-      const profile = profiles[best]
-      profile.centroid = blendCentroid(profile.centroid, vector, profile.hits)
-      profile.hits += 1
-      profile.seconds += seconds
-      return best
-    }
-
-    profiles.push({ centroid: vector, seconds, hits: 1 })
-    return profiles.length - 1
+    return applyVector(vector, seconds)
   }
 
   async function recognizeChunk(
@@ -839,33 +870,74 @@ export const useMeetingStore = defineStore('meeting', () => {
       return
     }
 
-    // 这一段是谁在说：算得出来就用新编号，算不出来沿用上一段
-    const piece = d.chunks.find((c) => c.file === rel)
-    const pieceSeconds = piece ? Math.max(0, piece.endSec - piece.startSec) : 0
-    const assigned = await assignSpeaker(audio, pieceSeconds)
-    if (assigned !== null) lastSpeaker = assigned
-    const speakerTag = assigned ?? (lastSpeaker >= 0 ? lastSpeaker : 0)
-
-    const segments = (result.segments ?? [])
-      /*
-       * 先按引擎自报的置信度丢一遍。
-       *
-       * `noSpeech` 是「这段不是语音」的概率，纯音乐、掌声、风扇会在 0.9 以上；
-       * `avgLogprob` 低于 -1.5 基本是乱码。这两个值比文本规则准得多，
-       * 文本规则只处理已经漏过来的那部分。
-       */
+    /*
+     * 先按引擎自报的置信度与文本规则筛一遍。
+     *
+     * `noSpeech` 是「这段不是语音」的概率，纯音乐、掌声、风扇会在 0.9 以上；
+     * `avgLogprob` 低于 -1.5 基本是乱码。这两个值比文本规则准得多，
+     * 文本规则只处理已经漏过来的那部分。
+     */
+    const kept = (result.segments ?? [])
       .filter((seg) => (seg.noSpeech ?? 0) < 0.85)
       .filter((seg) => !(typeof seg.avgLogprob === 'number' && seg.avgLogprob < -1.5))
-      .map((seg, i) => ({
-        id: `${rel}#${i}`,
-        start: Number((seg.start + startSec).toFixed(3)),
-        end: Number((seg.end + startSec).toFixed(3)),
-        text: (seg.text ?? '').trim(),
-        speaker: speakerTag,
-      }))
-      .filter((seg) => seg.text && seg.end > seg.start)
+      .filter((seg) => typeof seg.text === 'string' && seg.text.trim())
+      .filter((seg) => seg.end > seg.start)
       // 没有语音的片段会被模型编成「(音乐)」或一整句日语，别让它进纪要
       .filter((seg) => !isLikelyHallucination(seg.text, language.value))
+
+    /*
+     * 按句末标点再切短，逐句认人。
+     *
+     * 只按「段」认人不够：一段连续讲话里插进来另一个人，中间未必有足够长的停顿
+     * 让引擎切开，整段就被贴上同一个标签 —— 用户看到的正是「一句话里有半句是
+     * 别人说的」。切到句子粒度之后，换人点才有机会落在两句之间。
+     * 时间按字数比例分配（`splitByClause` 保留标点，字数即权重）。
+     */
+    const clauses: { start: number; end: number; text: string }[] = []
+    for (const seg of kept) {
+      const parts = splitByClause(seg.text)
+      const span = Math.max(0, seg.end - seg.start)
+      if (parts.length <= 1 || span <= 0) {
+        clauses.push({ start: seg.start, end: seg.end, text: seg.text.trim() })
+        continue
+      }
+      const weights = parts.map((piece) => piece.length)
+      const total = weights.reduce((n, w) => n + w, 0) || parts.length
+      let cursor = seg.start
+      parts.forEach((text, k) => {
+        const width = k === parts.length - 1 ? seg.end - cursor : (span * weights[k]) / total
+        clauses.push({ start: cursor, end: cursor + width, text })
+        cursor += width
+      })
+    }
+
+    /*
+     * 整段一次认人，不逐句算。
+     *
+     * 逐句试过，行不通：对真实录音量了余弦矩阵，同一个人各句之间 0.82~1.00、
+     * 不同人之间也是 0.82~1.00 —— 一两秒的片段在这个声纹模型上几乎没有区分度，
+     * 阈值 0.62 于是每句都判成「新人」，两个人能分出十四位。
+     * 同一段音频交给离线分离（segmentation + 聚类）分出的是 3 位，差了一个量级。
+     *
+     * 所以录音中只做粗分（每段落一个编号，靠簇的质心累积），
+     * 收尾时再用整段跑一次离线分离做校正。
+     */
+    let tag = lastSpeaker >= 0 ? lastSpeaker : 0
+    if (clauses.length) {
+      const piece = d.chunks.find((c) => c.file === rel)
+      const pieceSeconds = piece ? Math.max(0, piece.endSec - piece.startSec) : 0
+      const assigned = await assignSpeaker(audio, pieceSeconds)
+      if (assigned !== null) lastSpeaker = assigned
+      tag = assigned ?? tag
+    }
+
+    const segments: typeof d.segments = clauses.map((clause, k) => ({
+      id: `${rel}#${k}`,
+      start: Number((clause.start + startSec).toFixed(3)),
+      end: Number((clause.end + startSec).toFixed(3)),
+      text: clause.text,
+      speaker: tag,
+    }))
 
     if (segments.length) {
       d.segments.push(...segments)
@@ -1189,7 +1261,8 @@ export const useMeetingStore = defineStore('meeting', () => {
         enqueue(async () => {
           await api.saveChunk(id, index, wav)
           await persist()
-          await recognizeChunk(index, rel, startSec)
+          // 最后这段既当原件也当送识别的那份：它已经剪过一次，没有更原始的来源了
+          await recognizeChunk(index, rel, startSec, wav)
           pending.value = Math.max(0, pending.value - 1)
         })
       }
@@ -1268,16 +1341,35 @@ export const useMeetingStore = defineStore('meeting', () => {
     d.segments = punctuateCues(d.segments)
 
     /*
-     * 讲话人在录音过程中已经逐段标好了，这里不再跑一次离线聚类。
+     * 收尾时用整段音频做一次讲话人校正。
      *
-     * 离线聚类要把整段重扫一遍，一小时会议在 CPU 上要几分钟；而在线标签已经
-     * 覆盖了绝大多数段落，只有「声纹算不出来」的短句会沿用上一段。
-     * 需要更准的结果时，工作台右上角有「重新区分」可以手动重跑。
+     * 录音中只能按段落粗分：一两秒的片段在声纹模型上几乎没有区分度（实测同人
+     * 异人的余弦都在 0.82 以上），逐句聚类会把两个人拆成十四位。离线分离走的
+     * 是 segmentation + 聚类，同一段音频分出 3 位，差一个量级，所以这里跑一次。
      *
-     * 这里只把段落标签整理成 speakerTurns：列表页按它显示人数，
-     * 播放与导出靠它做「当前谁在说」。
+     * 它的 spans 比句子还细，交给 `assignSpeakers` 与按标点切开的段落求交之后，
+     * 一句话中间换人也能被切开 —— 这才是「按句区分」的正确做法。
+     *
+     * 耗时与音频长度成正比（一分钟约十二秒），底栏有进度与「中止区分」；
+     * 不想要的话在设置里关掉「区分讲话人」。
      */
-    d.speakerTurns = buildTurnsFromSegments(d.segments)
+    if (diarizeOn.value && d.audio) {
+      finalizeStep.value = '正在校正讲话人'
+      const result = await runDiarize(d, id)
+      finalizeStep.value = ''
+      if (result.ok) {
+        ui.notify(
+          'info',
+          `已区分 ${result.speakers} 位讲话人`,
+          '点段落的称呼可以改名，也可以把这一段换成别人',
+        )
+      } else {
+        ui.notify('warning', '讲话人校正未完成', result.message)
+        d.speakerTurns = buildTurnsFromSegments(d.segments)
+      }
+    } else {
+      d.speakerTurns = buildTurnsFromSegments(d.segments)
+    }
 
     d.state = 'closed'
     await persist()
@@ -1713,7 +1805,9 @@ export const useMeetingStore = defineStore('meeting', () => {
     back,
     closeActive,
     speakerName,
+    speakerIndexes,
     renameSpeaker,
+    setParagraphSpeaker,
     // 录音
     phase,
     elapsed,

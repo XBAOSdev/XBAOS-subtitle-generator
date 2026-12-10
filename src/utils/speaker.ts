@@ -26,7 +26,7 @@ const MIN_OVERLAP_SEC = 0.13
 export const DIARIZE_THRESHOLD = 0.7
 
 /** 片段间隔小于这个秒数视为「同一次说话」，不在这里切开 */
-export const DIARIZE_MIN_SILENCE = 0.7
+export const DIARIZE_MIN_SILENCE = 0.5
 
 /**
  * 覆盖不到条目这个比例时，宁可沿用上一条的判定，也不硬套。

@@ -8788,6 +8788,92 @@ const scenarios = {
     })()`)
     await sleep(200)
 
+    // 顶栏搜索：命中段落 → 跳转 → 高亮
+    await cdp.evaluate(`(() => {
+      const input = document.querySelector('.work__search input')
+      if (!input) return false
+      input.focus()
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(input, '预算')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    })()`)
+    await sleep(300)
+    const hitCount = await cdp.evaluate(`document.querySelectorAll('.work__search-item').length`)
+    check('搜索能命中正文', hitCount > 0, `${hitCount} 条`)
+    await cdp.evaluate(`document.querySelector('.work__search-item')?.click()`)
+    await sleep(400)
+    check(
+      '跳转后那一段被高亮',
+      (await cdp.evaluate(`!!document.querySelector('.mrow.is-hit')`)) === true,
+    )
+
+    // 讲话人面板：能改名，也能把这一段换成别人
+    await cdp.evaluate(`document.querySelector('.mrow__speaker')?.click()`)
+    await sleep(250)
+    const panel = await cdp.evaluate(`(() => ({
+      open: !!document.querySelector('.speakerpanel'),
+      input: !!document.querySelector('.speakerpanel__input'),
+      items: document.querySelectorAll('.speakerpanel__item').length,
+    }))()`)
+    check('点讲话人弹出面板', panel.open === true && panel.input === true, JSON.stringify(panel))
+    check('面板里列出其他讲话人', panel.items >= 2, `${panel.items} 个`)
+
+    // 浮层必须真的「浮」起来：绝对定位 + 底色 + 竖排列表
+    const panelStyle = await cdp.evaluate(`(() => {
+      const el = document.querySelector('.speakerpanel')
+      if (!el) return null
+      const list = el.querySelector('.speakerpanel__list')
+      return {
+        position: getComputedStyle(el).position,
+        bg: getComputedStyle(el).backgroundColor,
+        dir: list ? getComputedStyle(list).flexDirection : '',
+        width: Math.round(el.getBoundingClientRect().width),
+      }
+    })()`)
+    check(
+      '浮层有定位与底色，不是裸的 DOM',
+      panelStyle?.position === 'absolute' && panelStyle?.bg !== 'rgba(0, 0, 0, 0)',
+      JSON.stringify(panelStyle),
+    )
+    check('可选项竖排一行一个', panelStyle?.dir === 'column', panelStyle?.dir)
+    check('浮层宽度收在 200 附近', (panelStyle?.width ?? 0) >= 180 && (panelStyle?.width ?? 0) <= 240, `${panelStyle?.width}px`)
+
+    // 浮层必须真的在最上层：中心点上命中的元素应当还是它自己
+    const onTop = await cdp.evaluate(`(() => {
+      const el = document.querySelector('.speakerpanel')
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height - 12)
+      return { inside: !!hit?.closest('.speakerpanel'), tag: hit?.className || hit?.tagName || '' }
+    })()`)
+    check('浮层没有被下面的段落盖住', onTop?.inside === true, JSON.stringify(onTop))
+
+    // 录音中每个段落都挂 is-live。动画结束后不能残留 filter ——
+    // 带 filter 的元素会形成层叠上下文，把后面的段落压到浮层上面。
+    await cdp.evaluate(`document.querySelector('.mrow')?.classList.add('is-live')`)
+    await sleep(700)
+    const liveFilter = await cdp.evaluate(
+      `getComputedStyle(document.querySelector('.mrow.is-live')).filter`,
+    )
+    check('入场动画结束后不残留 filter', liveFilter === 'none', liveFilter)
+
+    const beforeSpeaker = await cdp.evaluate(
+      `document.querySelector('.mrow__speaker')?.textContent?.trim() ?? ''`,
+    )
+    await cdp.evaluate(`document.querySelectorAll('.speakerpanel__item')[1]?.click()`)
+    await sleep(350)
+    const afterSpeaker = await cdp.evaluate(`(() => ({
+      open: !!document.querySelector('.speakerpanel'),
+      text: document.querySelector('.mrow__speaker')?.textContent?.trim() ?? '',
+    }))()`)
+    check('点一下就关掉面板', afterSpeaker.open === false)
+    check(
+      '这一段换成了另一个讲话人',
+      afterSpeaker.text !== beforeSpeaker,
+      `${beforeSpeaker} → ${afterSpeaker.text}`,
+    )
+
     await shot(cdp, 'notes-workbench.png')
   },
 
