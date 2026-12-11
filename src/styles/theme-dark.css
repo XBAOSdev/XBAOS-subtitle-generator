@@ -9,6 +9,10 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
 
+    /* 反色块：侧栏的更新提示。深色下用纯白底，浅色见 theme-light.css */
+    --color-invert-bg: #ffffff;
+    --color-invert-text: #000000;
+
     /* 表面：由内到外逐级提亮 */
     --color-bg-base: #121212;
     --color-bg-surface: #1a1a1a;
@@ -128,6 +132,10 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+
+  /* 反色块：侧栏的更新提示 */
+  --color-invert-bg: #ffffff;
+  --color-invert-text: #000000;
 
   --color-bg-base: #121212;
   --color-bg-surface: #1a1a1a;

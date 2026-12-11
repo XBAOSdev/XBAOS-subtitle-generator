@@ -482,9 +482,8 @@ async function onUpdateClick(): Promise<void> {
 /**
  * 更新提示条。
  *
- * 用 info 色系（本项目调色板里的中性灰蓝）而不是新造一个强调色 ——
- * 界面里唯一的彩色例外已经给了「AI 校对」，这里再插一个高饱和色会打乱整体。
- * 有真更新时用 primary 文字色加粗，靠字重而不是色相把注意力拉过来。
+ * 用反色块：浅色主题下纯黑底白字，深色主题下纯白底黑字。这一条只在「有新版本」
+ * 或「查不到」时出现，出现就该被看见 —— 灰蓝底那版在侧栏里几乎和背景融在一起。
  */
 .sidebar__update {
   width: 100%;
@@ -494,21 +493,19 @@ async function onUpdateClick(): Promise<void> {
   gap: var(--space-2);
   margin-bottom: var(--space-3);
   padding: 6px var(--space-2);
-  border: 1px solid var(--color-info-border);
+  border: 1px solid var(--color-invert-bg);
   border-radius: var(--radius-md);
-  background: var(--color-info-subtle);
-  color: var(--color-text-primary);
+  background: var(--color-invert-bg);
+  color: var(--color-invert-text);
   font-size: 11px;
   font-weight: var(--weight-medium);
   text-align: left;
-  transition: background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
+  transition: opacity var(--dur-fast) var(--ease-out),
     padding var(--dur-base) var(--ease-out);
 }
 
-.sidebar__update:hover {
-  border-color: var(--color-info);
-  background: var(--color-bg-raised);
+.sidebar__update:not(.is-error):hover {
+  opacity: 0.86;
 }
 
 /* 查不到更新是「没成功」，不是「有事要做」—— 降一档，别抢视线 */

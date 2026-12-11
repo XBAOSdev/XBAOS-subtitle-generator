@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref } from 'vue'
 import { uid } from '@/utils/id'
+import { useSettingsStore } from '@/stores/settings'
 
 export type ViewKey = 'home' | 'editor' | 'notes' | 'models' | 'settings' | 'about'
 
@@ -96,8 +97,18 @@ export interface TaskFlight {
 }
 
 export const useUiStore = defineStore('ui', () => {
+  const settings = useSettingsStore()
   const currentView = ref<ViewKey>('home')
-  const sidebarCollapsed = ref(false)
+  /*
+   * 收起状态存在设置里：重启后保持上次的样子。
+   * 「恢复所有默认设置」会把 settings 里的这一项复位，这里跟着回到展开。
+   */
+  const sidebarCollapsed = computed({
+    get: () => settings.sidebarCollapsed,
+    set: (value: boolean) => {
+      settings.sidebarCollapsed = value
+    },
+  })
   const toasts = ref<ToastItem[]>([])
   /** 本次运行的全部通知（弹出那条被挤掉、或者自己消失，这里都还在） */
   const notices = ref<NoticeItem[]>([])

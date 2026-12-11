@@ -22,6 +22,9 @@ import UiMenu from '@/components/UiMenu.vue'
 const project = useProjectStore()
 const ui = useUiStore()
 
+/** 交给工作台处理：这一栏的收放属于页面布局，组件自己不改 */
+const emit = defineEmits<{ collapse: [] }>()
+
 const STATUS_ICON: Record<FileStatus, string> = {
   queued: 'clock',
   processing: 'spinner',
@@ -633,6 +636,16 @@ function closeAll(): void {
       >
         <Icon name="x-square" :size="14" />
       </button>
+      <!-- 收在操作行最右端：和「这一列怎么显示」归在一处 -->
+      <button
+        class="filetree__tool filetree__tool--end"
+        type="button"
+        title="收起侧栏"
+        aria-label="收起侧栏"
+        @click="emit('collapse')"
+      >
+        <Icon name="chevron-left" :size="14" />
+      </button>
     </div>
 
     <div class="filetree__body scroll-y" @dragend="cleanupDrag" @click="onBlankClick">
@@ -885,6 +898,11 @@ function closeAll(): void {
   align-items: center;
   gap: 2px;
   padding: 0 var(--space-4) var(--space-2);
+}
+
+/* 收起按钮靠右：前三个是「对项目做什么」，它是「对这一列做什么」 */
+.filetree__tool--end {
+  margin-left: auto;
 }
 
 .filetree__tool {

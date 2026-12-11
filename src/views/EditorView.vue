@@ -279,6 +279,14 @@ function switchFile(direction: -1 | 1): void {
 const showFileTree = computed(() => project.drafts.length > 0)
 
 /**
+ * 左栏是否收起。
+ *
+ * 收起后不留空列，顶部左侧贴边留一个小按钮，点它再展开。不进设置：
+ * 这一栏的显隐是当下要看多少表格的临时选择，不是长期偏好。
+ */
+const treeCollapsed = ref(false)
+
+/**
  * 校验结果列表。
  *
  * 用 `visibleIssues` 而不是裸的 `seg.issues`：用户已经整条「忽略」的条目不该
@@ -651,7 +659,32 @@ function openExport(): void {
 
 <template>
   <div class="editor">
-    <FileTree v-if="showFileTree" />
+    <div
+      v-if="showFileTree"
+      class="editor__tree"
+      :class="{ 'is-collapsed': treeCollapsed }"
+      :inert="treeCollapsed"
+    >
+      <FileTree @collapse="treeCollapsed = true" />
+    </div>
+
+    <!--
+      收起后贴左边缘的入口：垂直居中，形状取半边正态曲线 —— 上下两端与左侧的
+      竖直边相切，过渡柔和，没有折角。平时半透明、悬停实心，箭头保留。
+    -->
+    <button
+      v-if="showFileTree && treeCollapsed"
+      class="editor__tree-open"
+      type="button"
+      title="展开项目列表"
+      aria-label="展开项目列表"
+      @click="treeCollapsed = false"
+    >
+      <svg class="editor__tree-shape" viewBox="0 0 16 64" aria-hidden="true">
+        <path d="M0 0 C 0 10, 16 12, 16 32 C 16 52, 0 54, 0 64 Z" />
+      </svg>
+      <Icon name="chevron-right" :size="10" class="editor__tree-arrow" />
+    </button>
 
     <!--
       还没有任何子项目：不摆一堆空控件，直接说明这里能干什么。
@@ -887,6 +920,7 @@ function openExport(): void {
  * 让侧栏落到底、底栏缩回右半边之后，层级自己就说清楚了。
  */
 .editor {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -894,12 +928,75 @@ function openExport(): void {
   grid-template-rows: minmax(0, 1fr) auto;
 }
 
-/* 侧栏从顶部一路落到底：它是「项目列表」，属于整个页面 */
-.editor > :deep(.filetree) {
+/*
+ * 侧栏从顶部一路落到底：它是「项目列表」，属于整个页面。
+ * 收放靠外层宽度过渡，内层保持原宽 —— 否则过渡期间内容会被挤扁、换行乱跳。
+ */
+.editor__tree {
   grid-column: 1;
   grid-row: 1 / span 2;
-  /* 自己那一列宽 232px；grid 的 auto 列跟着它走 */
+  width: 232px;
   min-height: 0;
+  overflow: hidden;
+  transition: width var(--dur-base) var(--ease-out);
+}
+
+.editor__tree.is-collapsed {
+  width: 0;
+}
+
+.editor__tree :deep(.filetree) {
+  width: 232px;
+  height: 100%;
+  min-height: 0;
+}
+
+/*
+ * 收起后贴左边缘的展开入口。
+ *
+ * 形状是一段半边正态曲线：起点与终点的切线都顺着左边的竖边，所以上下两头
+ * 和侧栏的垂直面无缝相接，没有折角。整体压得很扁 —— 它只是「这里还有一栏」
+ * 的入口，不该在视觉上压住时间轴刻度与播放头。平时半透明，悬停实心。
+ */
+.editor__tree-open {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 16px;
+  height: 64px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-tertiary);
+  opacity: 0.5;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: opacity var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.editor__tree-shape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.editor__tree-shape path {
+  fill: currentColor;
+}
+
+.editor__tree-arrow {
+  position: relative;
+  color: var(--color-bg-base);
+}
+
+.editor__tree-open:hover {
+  opacity: 1;
+  color: var(--color-text-primary);
 }
 
 .editor__body {

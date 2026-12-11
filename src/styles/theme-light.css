@@ -10,6 +10,10 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
+  /* 反色块：侧栏的更新提示。浅色下用纯黑底，深色下用纯白底（见 theme-dark.css） */
+  --color-invert-bg: #000000;
+  --color-invert-text: #ffffff;
+
   /* 表面。整档比纯白压暗一档（2026-10-11：用户反馈浅色太晃眼），
      层级关系保持 base < inset < surface ≤ raised */
   --color-bg-base: #ededed;

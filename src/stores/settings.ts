@@ -32,6 +32,12 @@ export interface SettingsSnapshot {
   /** 主题 */
   themeMode: ThemeMode
   /**
+   * 侧栏是否收起。
+   *
+   * 只是「这个窗口怎么摆」，不占设置页的位置；默认展开，恢复默认设置时一并复位。
+   */
+  sidebarCollapsed: boolean
+  /**
    * 标题栏毛玻璃（Acrylic 材质，不是 Mica）。默认开启；Win11 22H2 以下与浏览器预览
    * 等不支持的环境上主进程会判掉，界面自动回退纯色，无副作用。
    */
@@ -238,6 +244,8 @@ export interface SettingsSnapshot {
 export const DEFAULT_SETTINGS: SettingsSnapshot = {
   // 默认跟随系统：不预设用户的昼夜习惯，交给系统主题；浅色与深色仍可手动固定
   themeMode: 'auto',
+  // 默认展开：首次启动看到完整导航
+  sidebarCollapsed: false,
   // 毛玻璃默认开：支持的环境直接得到效果，不支持的环境自动回退，两边都无需用户操心
   glassEnabled: true,
   backend: 'auto',
@@ -361,6 +369,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const initial = load()
 
   const themeMode = ref<ThemeMode>(initial.themeMode)
+  const sidebarCollapsed = ref(initial.sidebarCollapsed)
   const glassEnabled = ref(initial.glassEnabled)
   const backend = ref<InferenceBackend>(initial.backend)
   const modelFile = ref(initial.modelFile)
@@ -427,6 +436,7 @@ export const useSettingsStore = defineStore('settings', () => {
   function snapshot(): SettingsSnapshot {
     return {
       themeMode: themeMode.value,
+      sidebarCollapsed: sidebarCollapsed.value,
       glassEnabled: glassEnabled.value,
       backend: backend.value,
       modelFile: modelFile.value,
@@ -548,6 +558,7 @@ export const useSettingsStore = defineStore('settings', () => {
   function resetAll(): void {
     const d = structuredClone(DEFAULT_SETTINGS)
     themeMode.value = d.themeMode
+    sidebarCollapsed.value = d.sidebarCollapsed
     glassEnabled.value = d.glassEnabled
     backend.value = d.backend
     modelFile.value = d.modelFile
@@ -598,6 +609,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   return {
     themeMode,
+    sidebarCollapsed,
     glassEnabled,
     backend,
     modelFile,

@@ -6566,7 +6566,7 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
   check(
     '侧栏落到底、底栏缩回右半边',
     /\.editor \{[^}]*grid-template-columns: auto minmax\(0, 1fr\)/s.test(workSrc) &&
-      /:deep\(\.filetree\) \{[^}]*grid-row: 1 \/ span 2/s.test(workSrc) &&
+      /\.editor__tree \{[^}]*grid-row: 1 \/ span 2/s.test(workSrc) &&
       /\.editor__foot \{[^}]*grid-column: 2/s.test(workSrc),
     '一行「当前项目」的数字铺满全宽，会被读成全局',
   )
@@ -7340,10 +7340,13 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
   )
 
   const treeSrc = readSource('src/components/FileTree.vue')
+  const toolButtons = (treeSrc.match(/class="filetree__tool\b/g) ?? []).length
   check(
-    '侧栏三个工具按钮等距',
-    !/filetree__tool--end/.test(treeSrc) && /\.filetree__tools \{[\s\S]{0,140}gap: 2px/.test(treeSrc),
-    '一排图标里只要有一格间距不同，眼睛先看到的就是那处不齐',
+    '项目操作仍是三个等距按钮，收起按钮单独靠右',
+    toolButtons === 4 &&
+      /\.filetree__tools \{[\s\S]{0,140}gap: 2px/.test(treeSrc) &&
+      /\.filetree__tool--end \{\s*margin-left: auto;?\s*\}/.test(treeSrc),
+    '前三个是对项目做什么，靠右那个是对这一列做什么，混在一起会被当成同一类',
   )
 
   /* ---- 游标键盘微调（2026-11-18） ---- */

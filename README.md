@@ -347,7 +347,6 @@ resources/diarization/      随包分发的两个分离模型
 build/                      图标、安装器美术、NSIS 脚本、安装器许可页
 licenses/                   第三方许可原文与清单
 tools/                      启动器、三个探针、引擎回归、图标与许可页生成
-docs/                       内部文档，不进 git
 ```
 
 ## 技术栈
