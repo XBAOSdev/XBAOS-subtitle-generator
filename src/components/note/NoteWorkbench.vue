@@ -196,6 +196,22 @@ interface SearchHit {
   kind: '段落' | '批注' | '讲话人'
 }
 
+/**
+ * 某一时刻落在哪一段。
+ *
+ * 批注按时间锚定，跳转要落到它所在的那一段；没有正好覆盖的，就取最近的一段。
+ */
+function paragraphAt(sec: number): Paragraph | undefined {
+  const list = paragraphs.value
+  const hit = list.find((p) => sec >= p.start && sec < p.end)
+  if (hit) return hit
+  let best = list[0]
+  for (const p of list) {
+    if (Math.abs(p.start - sec) < Math.abs(best.start - sec)) best = p
+  }
+  return best
+}
+
 const searchHits = computed<SearchHit[]>(() => {
   const q = searchQuery.value.trim().toLowerCase()
   if (!q) return []
@@ -206,9 +222,8 @@ const searchHits = computed<SearchHit[]>(() => {
     }
   }
   for (const note of meeting.doc?.notes ?? []) {
-    if ((note.text ?? '').toLowerCase().includes(q)) {
-      out.push({ key: '', time: note.at, text: note.text, kind: '批注' })
-    }
+    if (!(note.text ?? '').toLowerCase().includes(q)) continue
+    out.push({ key: paragraphAt(note.at)?.key ?? '', time: note.at, text: note.text, kind: '批注' })
   }
   for (const sp of meeting.speakerIndexes) {
     const name = meeting.speakerName(sp)
@@ -514,11 +529,14 @@ onBeforeUnmount(() => {
             </button>
             <div class="mrow__who">
               <!--
-                区分是结束时一次做完的。在那之前每条段落的 speaker 都还是 0，
-                照它显示「讲话人 1」等于告诉用户「这场会只有一个人说话」。
+                区分结束前每条段落的 speaker 都是占位的 0，不能拿它拼成「讲话人 1」。
+                区分结束时若一次都没得到标签，同样显示「未区分」。
               -->
               <span v-if="!meeting.speakersSettled" class="mrow__speaker is-pending">
                 等待区分讲话人
+              </span>
+              <span v-else-if="!meeting.diarized" class="mrow__speaker is-pending" title="本次没有区分讲话人">
+                未区分
               </span>
               <button
                 v-else
@@ -870,6 +888,7 @@ onBeforeUnmount(() => {
   width: 320px;
   max-height: 300px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-1);
   display: flex;
   flex-direction: column;

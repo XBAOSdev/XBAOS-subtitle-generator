@@ -162,8 +162,9 @@ function openRoot(): void {
                 <span v-else class="noterow__name">{{ row.name }}</span>
                 <span class="noterow__meta">
                   {{ dateText(row.recordedAt) }}　{{ clock(row.durationSec) }}
-                  <!-- 没做过区分时不报人数：那只是「全部算同一个人」，说了会误导 -->
+                  <!-- 没做过区分时报「未知」：段落上的编号是占位的 0，报人数会误导 -->
                   <template v-if="row.diarized">　{{ row.speakers }} 位讲话人</template>
+                  <template v-else>　讲话人未知</template>
                   <template v-if="row.notes">　{{ row.notes }} 条批注</template>
                 </span>
               </div>

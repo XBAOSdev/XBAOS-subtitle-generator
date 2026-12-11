@@ -154,7 +154,8 @@ export const useMeetingStore = defineStore('meeting', () => {
     if (!api || !ids.length) return
     const ok = await confirmDestructive({
       title: `删除 ${ids.length} 场纪要？`,
-      message: '录音、批注与图片会一起删除，不进回收站。',
+      message: '这些目录会被移入系统回收站。',
+      detail: '录音、批注图片与正文一起移走，可在回收站还原。',
       confirmLabel: '删除',
     })
     if (!ok) return
@@ -194,27 +195,32 @@ export const useMeetingStore = defineStore('meeting', () => {
   })
 
   /**
-   * 讲话人的编号是否已经定下来。
-   *
-   * 区分是录音结束后一次做完的，在那之前每条段落的 `speaker` 都还是 0 ——
-   * 那是占位不是结论，界面上不能拿它拼成「讲话人 1」，否则看起来像
-   * 系统认定这场会只有一个人说话。
-   *
-   * 单独一个开关而不是复用 `canEdit`：将来如果做成了录音中增量区分，
-   * 这里的判断要跟着变，而编辑权限的语义与它无关。
-   */
-  /**
    * 讲话人标签是否已经可信到可以直接显示。
    *
-   * 以前只有「录完并且收尾完成」才算：那时只有离线聚类，录音中所有段落都是
-   * 「待区分」。现在改成随录随标，只要开着区分、且已经有段落拿到编号，
-   * 就该在录音过程中显示，而不是等整场结束。
+   * 随录随标之后，录音中一旦有段落拿到编号就可以显示；没有编号时只有
+   * 收尾完成才算。
    */
   const speakersSettled = computed(() => {
     const d = doc.value
     if (!d) return false
     if (d.segments.some((s) => typeof s.speaker === 'number')) return diarizeOn.value
     return phase.value === 'idle' && d.state === 'closed'
+  })
+
+  /**
+   * 这场纪要是否真的做过讲话人区分。
+   *
+   * 区分为假、或引擎一次都没给出标签时，段落上的编号全是占位的 0。
+   * 界面据此显示「未区分」，而不是报一个假的「1 位讲话人」。
+   */
+  const diarized = computed(() => {
+    const d = doc.value
+    if (!d) return false
+    if (typeof d.diarized === 'boolean') return d.diarized
+    // 旧工程没有这个字段：句子或时间段里能看出不止一个人，就说明当时做过区分
+    const fromTurns = new Set((d.speakerTurns ?? []).map((turn) => Number(turn.speaker) || 0))
+    const fromSegments = new Set((d.segments ?? []).map((seg) => Number(seg.speaker) || 0))
+    return fromTurns.size > 1 || fromSegments.size > 1
   })
 
   function speakerName(index: number): string {
@@ -1353,21 +1359,24 @@ export const useMeetingStore = defineStore('meeting', () => {
      * 耗时与音频长度成正比（一分钟约十二秒），底栏有进度与「中止区分」；
      * 不想要的话在设置里关掉「区分讲话人」。
      */
+    const labelled = profiles.length > 0
     if (diarizeOn.value && d.audio) {
       finalizeStep.value = '正在校正讲话人'
       const result = await runDiarize(d, id)
       finalizeStep.value = ''
+      // 离线校正失败时，录音中随录随标的标签仍然有效，不能一并作废
+      d.diarized = result.ok || labelled
       if (result.ok) {
         ui.notify(
           'info',
           `已区分 ${result.speakers} 位讲话人`,
           '点段落的称呼可以改名，也可以把这一段换成别人',
         )
-      } else {
+      } else if (!labelled) {
         ui.notify('warning', '讲话人校正未完成', result.message)
-        d.speakerTurns = buildTurnsFromSegments(d.segments)
       }
     } else {
+      d.diarized = false
       d.speakerTurns = buildTurnsFromSegments(d.segments)
     }
 
@@ -1377,7 +1386,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     phase.value = 'idle'
     elapsed.value = d.durationSec
     duration.value = d.durationSec
-    ui.notify('success', '纪要已保存', `${d.name} · ${paragraphs.value.length} 段`)
+    ui.notify('success', '纪要已保存', `${d.name}，${paragraphs.value.length} 段`)
   }
 
   /**
@@ -1458,6 +1467,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     try {
       const result = await runDiarize(d, id)
       if (result.ok) {
+        d.diarized = true
         await persist()
         ui.notify('success', `已重新区分出 ${result.speakers} 位讲话人`)
       } else {
@@ -1800,6 +1810,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     paragraphs,
     canEdit,
     speakersSettled,
+    diarized,
     recovery,
     open,
     back,
@@ -2011,6 +2022,7 @@ function DEMO_DOC(): MeetingDoc {
     chunks: [],
     segments,
     speakerTurns: [],
+    diarized: true,
     paragraph: { maxChars: DEFAULT_MAX_CHARS },
     notes: [
       { seq: 1, at: 6.4, text: '预算的数字和财务再核一遍，外包报价单独列。', images: [] },

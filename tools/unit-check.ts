@@ -59,6 +59,7 @@ import {
   speakerName,
 } from '../src/utils/speaker'
 import { buildWrapWords } from '../src/utils/wrapWords'
+import { LEGAL_EFFECTIVE } from '../src/legal/index'
 import { isQuestion, punctuateCues } from '../src/utils/punct'
 import {
   deriveParagraphs,
@@ -4472,6 +4473,28 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     '协议正文能选中复制（全局 user-select:none 不能漏进来）',
     readText('src/components/dialogs/LegalDialog.vue').includes('user-select: text'),
   )
+
+  /*
+   * 安装器的许可页必须是全文。
+   *
+   * 此前这一页只写摘要，并让用户去软件「关于」页看全文；可那时软件还没装。
+   * 用户指出这一点之后改成由 `tools/build-license.mjs` 从同一份协议正文生成，
+   * 这条守的是「生成物过期」：改了协议却没重新生成，装出来的仍是旧版。
+   */
+  {
+    const page = readText('build/license.txt')
+    const missing = [
+      ['用户协议正文', page.includes('一、协议的订立与接受')],
+      ['隐私政策正文', page.includes('我们默认不收集什么')],
+      ['访问日志说明', page.includes('访问日志')],
+      ['生效版本', page.includes(LEGAL_EFFECTIVE)],
+    ].filter(([, ok]) => !ok)
+    check(
+      '安装器许可页是两份协议的全文，且与源码同一版本',
+      missing.length === 0,
+      missing.map(([name]) => name).join(' / ') + '（重新跑 node tools/build-license.mjs）',
+    )
+  }
 
   /*
    * 许可清单的斑马纹必须按「行」算。

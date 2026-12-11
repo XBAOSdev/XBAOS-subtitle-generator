@@ -49,6 +49,14 @@ export interface MeetingDoc {
   chunks: MeetingChunk[]
   segments: MeetingSegment[]
   speakerTurns: SpeakerTurn[]
+  /**
+   * 是否做过讲话人区分。
+   *
+   * 没有这个字段时，段落上的 `speaker` 一律是占位的 0；照它显示「1 位讲话人」
+   * 等于告诉用户这场会只有一个人说话。旧工程没有这个字段，按 `speakerTurns`
+   * 里出现过的编号判断。
+   */
+  diarized?: boolean
   paragraph: { maxChars: number }
   notes: MeetingNote[]
   summary: string

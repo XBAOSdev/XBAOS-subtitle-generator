@@ -23,8 +23,9 @@
     "verify:app": "npm run typecheck && npm run build:ui && node tools/electron-probe.mjs",
     "engine": "bash engine/build.sh",
     "engine:onnx": "bash engine-onnx/build.sh",
-    "dist:dir": "npm run build:ui && electron-builder --win --dir",
-    "dist": "npm run build:ui && electron-builder --win"
+    "license:build": "node tools/build-license.mjs",
+    "dist:dir": "npm run license:build && npm run build:ui && electron-builder --win --dir",
+    "dist": "npm run license:build && npm run build:ui && electron-builder --win"
   },
   "dependencies": {
     "pinia": "^4.0.3",

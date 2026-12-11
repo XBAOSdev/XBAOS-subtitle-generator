@@ -285,9 +285,14 @@ function summaryOf(dir, id) {
      *
      * 没做过区分时每条段落的 `speaker` 都是 0，`speakers` 会算出 1 ——
      * 界面上照这个写「1 位讲话人」等于告诉用户「这场会只有一个人说话」，
-     * 比不写更糟。所以单独回一个标志，由界面决定要不要报人数。
+     * 比不写更糟。工程里记了标志就用标志；旧工程按 speakerTurns 里出现过
+     * 不止一个编号判断。
      */
-    diarized: turns.length > 0,
+    diarized:
+      typeof doc.diarized === 'boolean'
+        ? doc.diarized
+        : speakers.size > 1 ||
+          new Set(turns.map((turn) => Number(turn.speaker) || 0)).size > 1,
     notes: notes.length,
     chunks: chunks.length,
     state: doc.state === 'recording' ? 'recording' : 'closed',

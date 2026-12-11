@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useUiStore, type ViewKey } from '@/stores/ui'
 import { useProjectStore } from '@/stores/project'
 import { useUpdateStore } from '@/stores/update'
@@ -22,7 +22,103 @@ interface NavItem {
 }
 
 /**
- * 五个入口**都常驻可点**。
+ * 「字幕制作」下的两页。导入与工作台是同一条流程的前后两步，收进一组之后
+ * 仍各自保留原来的名字与角标。
+ */
+const captionChildren = computed<NavItem[]>(() => [
+  {
+    key: 'home',
+    icon: 'import',
+    label: t('nav.home'),
+    badge: project.pendingIntake.length || undefined,
+  },
+  {
+    key: 'editor',
+    icon: 'list',
+    label: t('nav.editor'),
+    // 报**全部项目**的子项目数：这一栏在界面最外层，说的是「整个软件里有多少条」
+    badge: project.allFiles || undefined,
+  },
+])
+
+/** 当前页是否落在这一组里。父行的强调态与收起态的判定都靠它 */
+const captionActive = computed(() => captionChildren.value.some((item) => item.key === ui.currentView))
+
+/** 展开态下父行是否铺开子项。不进设置，切回本组页面时自动打开 */
+const groupOpen = ref(true)
+
+/** 收起态点父行回到本组哪一页：最近停留的那一页 */
+const lastCaptionView = ref<ViewKey>('editor')
+
+watch(
+  () => ui.currentView,
+  (view) => {
+    if (view !== 'home' && view !== 'editor') return
+    lastCaptionView.value = view
+    groupOpen.value = true
+  },
+)
+
+/*
+ * 收起态的悬浮子项。
+ *
+ * 侧栏 `overflow: hidden` 是收窄过程中挡住文字用的，浮层必须躲开它，所以走
+ * `position: fixed`，坐标在打开时按父行的位置现算。父行与浮层之间留 8px，
+ * 指针穿过去会先离开父行 —— 收起延迟到 160ms，指针能在浮层里接上。
+ */
+const groupEl = ref<HTMLElement | null>(null)
+const flyoutOpen = ref(false)
+const flyoutTop = ref(0)
+const flyoutLeft = ref(60)
+let hideTimer = 0
+
+function openFlyout(): void {
+  if (!ui.sidebarCollapsed) return
+  const rect = groupEl.value?.getBoundingClientRect()
+  if (rect) {
+    flyoutTop.value = Math.round(rect.top)
+    flyoutLeft.value = Math.round(rect.right + 8)
+  }
+  window.clearTimeout(hideTimer)
+  flyoutOpen.value = true
+}
+
+function scheduleHideFlyout(): void {
+  window.clearTimeout(hideTimer)
+  hideTimer = window.setTimeout(() => {
+    // 焦点还在里面（键盘 Tab 进来过）就不收，否则会把焦点元素藏掉
+    if (groupEl.value?.contains(document.activeElement)) return
+    flyoutOpen.value = false
+  }, 160)
+}
+
+function onGroupFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget as Node | null
+  if (!next || !groupEl.value?.contains(next)) flyoutOpen.value = false
+}
+
+onBeforeUnmount(() => window.clearTimeout(hideTimer))
+
+// 展开时浮层整个不渲染，状态一并复位，免得下次收起时带着上一轮的 is-open
+watch(
+  () => ui.sidebarCollapsed,
+  (collapsed) => {
+    if (!collapsed) flyoutOpen.value = false
+  },
+)
+
+function onGroupClick(): void {
+  if (!ui.sidebarCollapsed) {
+    groupOpen.value = !groupOpen.value
+    return
+  }
+  // 收起态看不到子项，点父行回到本组最近停留的那一页
+  const target = captionChildren.value.find((item) => item.key === lastCaptionView.value)
+  if (target) go(target)
+}
+
+/**
+ * 其余入口。这一列**都常驻可点**。
  *
  * 曾经「字幕工作台」在没有可编辑文件时是灰的（`disabled`）。那条规则在
  * 「第一批识别完成、又拖入第二批」时变成了纯障碍：项目里明明有字幕可看，
@@ -31,22 +127,6 @@ interface NavItem {
  * 这在任何时刻都是成立的。
  */
 const items = computed<NavItem[]>(() => [
-  {
-    key: 'home',
-    icon: 'import',
-    label: t('nav.home'),
-    // 角标是「还有几个没识别」，导入页才是排队的地方
-    badge: project.pendingIntake.length || undefined,
-  },
-  {
-    key: 'editor',
-    icon: 'list',
-    label: t('nav.editor'),
-    // 角标报**全部项目**的子项目数：这一栏在界面最外层，说的是「整个软件里
-    // 有多少条」。只看当前项目的话，切一下项目数字就变，且刚识别完的一批
-    // 会顶掉原来的数，看起来像「新识别了几条」而不是「一共有几条」
-    badge: project.allFiles || undefined,
-  },
   {
     /*
      * 实时纪要。beta 标签打在按钮右下角，收起侧栏时同样显示 ——
@@ -64,6 +144,8 @@ const items = computed<NavItem[]>(() => [
 
 function go(item: NavItem): void {
   ui.navigate(item.key)
+  // 从收起态的浮层里点进来：先收起浮层，别让它在跳页后还挂在右边
+  if (flyoutOpen.value) flyoutOpen.value = false
 }
 
 /**
@@ -89,6 +171,95 @@ async function onUpdateClick(): Promise<void> {
 <template>
   <nav class="sidebar" :class="{ 'is-collapsed': ui.sidebarCollapsed }" aria-label="主导航">
     <ul class="sidebar__list">
+      <li
+        ref="groupEl"
+        class="sidebar__group"
+        @mouseenter="openFlyout"
+        @mouseleave="scheduleHideFlyout"
+        @focusin="openFlyout"
+        @focusout="onGroupFocusOut"
+      >
+        <button
+          class="sidebar__item sidebar__item--group"
+          type="button"
+          :class="{ 'is-current': captionActive }"
+          :aria-expanded="ui.sidebarCollapsed ? flyoutOpen : groupOpen"
+          :title="ui.sidebarCollapsed ? t('nav.caption') : undefined"
+          :data-badge="project.pendingIntake.length ? '1' : undefined"
+          @click="onGroupClick"
+        >
+          <Icon name="type" :size="16" />
+          <span class="sidebar__label">
+            <span class="sidebar__label-text">{{ t('nav.caption') }}</span>
+          </span>
+          <Icon
+            v-if="!ui.sidebarCollapsed"
+            :name="groupOpen ? 'chevron-down' : 'chevron-right'"
+            :size="12"
+            class="sidebar__caret"
+          />
+        </button>
+
+        <!--
+          子项用 grid-template-rows 0fr → 1fr 过渡：它按内容真实高度收放，
+          不用在 JS 里量 scrollHeight，也不会像 max-height 那样留一段空行程。
+          `inert` 管住收起后的 Tab 与点击 —— 高度为 0 的元素仍然在 DOM 里。
+        -->
+        <div
+          v-if="!ui.sidebarCollapsed"
+          class="sidebar__subwrap"
+          :class="{ 'is-open': groupOpen }"
+          :inert="!groupOpen"
+        >
+          <ul class="sidebar__sub">
+            <li v-for="child in captionChildren" :key="child.key">
+              <button
+                class="sidebar__item sidebar__item--sub"
+                type="button"
+                :class="{ 'is-active': ui.currentView === child.key }"
+                :aria-current="ui.currentView === child.key ? 'page' : undefined"
+                @click="go(child)"
+              >
+                <Icon :name="child.icon" :size="16" />
+                <span class="sidebar__label">
+                  <span class="sidebar__label-text">{{ child.label }}</span>
+                </span>
+                <span v-if="child.badge" class="sidebar__badge">{{ child.badge }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <!--
+          收起态：父行右侧淡入的浮层。
+          `position: fixed` 是为了躲开侧栏的 overflow: hidden（收窄时挡文字用的），
+          坐标在打开时按父行位置现算。z-index 取 35：高于正文，低于辅助窗口的
+          遮罩（40）与弹窗（60），弹窗打开时它不会浮到最上层。
+        -->
+        <ul
+          v-if="ui.sidebarCollapsed"
+          class="sidebar__flyout"
+          :class="{ 'is-open': flyoutOpen }"
+          :style="{ top: `${flyoutTop}px`, left: `${flyoutLeft}px` }"
+          @mouseenter="openFlyout"
+          @mouseleave="scheduleHideFlyout"
+        >
+          <li v-for="child in captionChildren" :key="child.key">
+            <button
+              class="sidebar__flyout-item"
+              type="button"
+              :class="{ 'is-active': ui.currentView === child.key }"
+              :aria-current="ui.currentView === child.key ? 'page' : undefined"
+              @click="go(child)"
+            >
+              <Icon :name="child.icon" :size="16" />
+              <span class="sidebar__flyout-label">{{ child.label }}</span>
+              <span v-if="child.badge" class="sidebar__flyout-badge">{{ child.badge }}</span>
+            </button>
+          </li>
+        </ul>
+      </li>
+
       <li v-for="item in items" :key="item.key">
         <button
           class="sidebar__item"
@@ -475,4 +646,148 @@ async function onUpdateClick(): Promise<void> {
   gap: 0;
   justify-content: center;
 }
+
+/* -------------------------------------------------------------- 分组与子项 */
+
+.sidebar__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar__item--group {
+  height: 36px;
+}
+
+/*
+ * 组内有当前页时，父行只提一档文字色。
+ * 选中底留给子项：两行同时铺底色，看着像两个入口都被选中了。
+ */
+.sidebar__item.is-current {
+  color: var(--color-text-primary);
+}
+
+.sidebar__caret {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+/*
+ * 子项的收放。
+ *
+ * `grid-template-rows: 0fr → 1fr` 按内容真实高度过渡，不用在 JS 里量
+ * scrollHeight，也不会像 max-height 那样在动画末尾空走一段。内层必须
+ * `min-height: 0` 与 `overflow: hidden`，否则 0fr 时仍被内容撑开。
+ */
+.sidebar__subwrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-base) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out);
+}
+
+.sidebar__subwrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+/* 子项缩进一档，左侧一条竖线表示从属 */
+.sidebar__sub {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: var(--space-4);
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--color-border);
+}
+
+.sidebar__item--sub {
+  height: 32px;
+  padding: 0 var(--space-2);
+  gap: var(--space-2);
+  font-weight: var(--weight-regular);
+}
+
+/*
+ * 收起态浮层。
+ * 固定定位，坐标由打开时的父行位置算出；`visibility` 而不是 `display`，
+ * 这样淡入淡出有过渡，隐藏时也不会留在 Tab 序列里。
+ */
+.sidebar__flyout {
+  position: fixed;
+  z-index: 35;
+  min-width: 176px;
+  margin: 0;
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-raised);
+  box-shadow: var(--shadow-md), inset 0 0 0 1px var(--color-border);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-4px);
+  pointer-events: none;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility var(--dur-fast) var(--ease-out);
+}
+
+.sidebar__flyout.is-open {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+}
+
+.sidebar__flyout-item {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.sidebar__flyout-item:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+.sidebar__flyout-item.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+}
+
+.sidebar__flyout-label {
+  flex: 1;
+}
+
+.sidebar__flyout-badge {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-subtle);
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 </style>
