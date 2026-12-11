@@ -1236,12 +1236,12 @@ onBeforeUnmount(() => {
             <Icon name="alert" :size="14" />
             <div class="warn__body">
               <template v-if="warningItems.length === 1">
-                时间码提示：{{ warningItems[0].text }}。可以继续应用，也可以在编辑器里再手工微调。
+                时间码提示：{{ warningItems[0].text }}。可继续应用，也可稍后在编辑器中微调。
               </template>
               <template v-else>
                 <p>时间码提示（{{ warningItems.length }} 个文件）：</p>
                 <p v-for="w in warningItems" :key="w.fileId">{{ w.fileName }}：{{ w.text }}</p>
-                <p>可以继续应用，也可以在编辑器里再手工微调。</p>
+                <p>可继续应用，也可稍后在编辑器中微调。</p>
               </template>
             </div>
           </div>

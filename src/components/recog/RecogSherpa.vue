@@ -73,7 +73,7 @@ function pickMode(mode: BatchMode): void {
           <span class="lex__count mono">{{ lexiconWordCount(lex) }}</span>
         </label>
       </div>
-      <span class="field__hint">模型不接收提示词。所选词库用于字幕断句与识别后的同音纠正。</span>
+      <span class="field__hint">模型不接收提示词；词表用于断句与同音纠正。</span>
     </div>
 
     <div class="field">

@@ -160,7 +160,7 @@ const LIBS = [
 
           <p class="hero__tagline">
             把音频转成字幕的 Windows 桌面工具，可通过两套识别引擎运行
-            Whisper、Belle、SenseVoice 等多种模型。
+            Whisper 系列（含中文微调的 Belle）与 SenseVoice 等模型。
           </p>
         </section>
 

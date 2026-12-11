@@ -74,7 +74,7 @@ function pickMode(mode: BatchMode): void {
           {{ item.label }}
         </option>
       </select>
-      <span class="field__hint">自动检测在短音频上容易判错。已知语言时直接选择。</span>
+      <span class="field__hint">短音频自动检测易判错，建议直接选择语言。</span>
     </label>
 
     <div class="field">

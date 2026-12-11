@@ -1347,7 +1347,7 @@ function onKeydown(event: KeyboardEvent): void {
           <span
             class="cell cell--index mono"
             draggable="true"
-            title="按住拖动可以调整顺序：把这一条的内容搬到目标行的时间码上"
+            title="拖动调整顺序"
             @dragstart="onReorderStart($event, index)"
             @dragend="onReorderEnd"
           >

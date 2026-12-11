@@ -143,7 +143,7 @@ function close(): void {
             />
             <span class="field__unit">秒</span>
           </span>
-          <span class="field__hint">填充后保留少量间隙，避免播放器在边界处闪烁</span>
+          <span class="field__hint">填充后保留的间隙（秒）。</span>
         </label>
 
         <div class="field">

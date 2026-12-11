@@ -94,7 +94,7 @@ const matchedCount = computed(() =>
 <template>
   <ModalDialog
     title="内置词表"
-    subtitle="只读。这些词决定自动断行把切点放在哪里，不改动识别出的文字。"
+    subtitle="只读。用于自动断行，不改动识别文字。"
     width="760px"
     @close="emit('close')"
   >

@@ -1,9 +1,10 @@
 # 小包听幕
 
 把音频（含视频里的音轨）转成字幕的 Windows 桌面软件。两套识别引擎并列：
-**whisper.cpp（GGML）** 与 **sherpa-onnx（ONNX Runtime）**，可用 Whisper、Belle、
-SenseVoice 等模型。另有实时纪要（beta）：边开会边记录，会后出一份带讲话人、
-带批注、可导出 Word 的纪要。**解码、识别、编辑、导出均在本机完成，音频与字幕不上传。**
+**whisper.cpp（GGML）** 与 **sherpa-onnx（ONNX Runtime）**，可换用 Whisper 系列
+（含基于 Whisper 微调的中文模型 Belle）与 SenseVoice 等模型。另有实时纪要（beta）：
+边开会边记录，会后出一份带讲话人、带批注、可导出 Word 的纪要。
+**解码、识别、编辑、导出均在本机完成，音频与字幕不上传。**
 
 官网 <https://subtitle.xbaos.com.cn>　主站 <https://www.xbaos.com.cn>
 
@@ -24,8 +25,8 @@ SenseVoice 等模型。另有实时纪要（beta）：边开会边记录，会�
   终止后统一做讲话人分离与重新分段，支持批注（文字与图片）与 Word 报告导出。
   识别语言单独指定（默认中文），没有语音的片段会被丢掉，不会留下「(音乐)」这类假条目
 - **批量与合并**：多文件批量识别，也可将多个音频合并为一条连续时间轴
-- **项目文件与自动草稿**：工程存成 `.xbsgp`，双击即可打开；每 15 秒检查一次，改过就自动
-  落盘一份草稿（一个项目一份），系统休眠或意外退出后能恢复回来
+- **项目文件与自动草稿**：工程保存为单一 `.xbsgp` 文件，双击打开。未保存的改动每 15 秒
+  保存为一份草稿，用于崩溃或断电后恢复
 - **导出可带项目音频**：可选按当前项目的顺序把各段音频拼成一条 WAV，与字幕落在同一个目录，
   省掉在剪辑软件里再拼一遍
 - **多语言字幕**：译文内嵌第二行，三态视图切换；可导出纯原文、双语、纯译文或按语言分别导出
@@ -80,8 +81,8 @@ Windows 安装包见官网：<https://subtitle.xbaos.com.cn>
 
 关闭自动检查且模型就位后，可完全离线使用。
 
-**AI 校对与 AI 翻译**不访问网络接口：软件只将提示词写入剪贴板，由用户粘贴至第三方在线 AI 服务，
-再读回结果。内容自粘贴起即离开本机，后续处理适用该服务的用户协议与隐私政策。
+**AI 校对与 AI 翻译**不访问网络接口，只把提示词写入剪贴板。内容自粘贴起离开本机，
+交由第三方在线 AI 服务处理，适用该服务的协议与隐私政策。
 
 纪要项目保存的音频、工程与批注图片都在你选择的保存目录里（默认
 `%USERPROFILE%\Documents\小包听幕\纪要`），只在读入批注图片时访问系统剪贴板一次。
@@ -115,13 +116,13 @@ Windows 安装包见官网：<https://subtitle.xbaos.com.cn>
 默认保存到 `%USERPROFILE%\Documents\小包听幕\纪要`，可在列表页更改（只影响之后新建的
 项目）。不放在安装目录：更新会先跑旧卸载并整目录删除。
 
-录音时按静音切段，每段落盘后立刻送识别，于是录到一半崩溃也只损失最后一段；下次打开
-会提示恢复。**暂停连时间一起停**，所以显示的是净发言时长。终止后依次拼接整段音频、
-清掉分段、做讲话人分离、重新分段、加标点，然后解锁编辑。
+录音按静音切段，每段落盘后立即识别，崩溃最多损失最后一段；下次打开会提示恢复。
+暂停时，时间轴同步停止。终止后依次拼接整段音频、清掉分段、做讲话人分离、重新分段、
+加标点，然后解锁编辑。
 
-纪要不显示逐条时间码，只在段头显示开始时间；段末标点由规则层生成（逗号、句号、问号），
-不下载标点模型，可以手动改字。批注可加文字或图片（拖入、选择文件、读剪贴板），图片
-按文件头判定格式，SVG 不接受。报告导出为 `.docx`，零依赖实现，不引第三方包。
+纪要不显示逐条时间码，只在段头显示开始时间；标点由规则生成，可手动修改。批注可加文字或
+图片（拖入、选择文件、读剪贴板），图片按文件头判定格式，SVG 不接受。报告导出为 `.docx`，
+零依赖实现，不引第三方包。
 
 ## 支持的格式
 
@@ -198,7 +199,7 @@ AVI 与 WebM 不在支持之列：前者系统能解析容器，但纯音频 AVI
 ### 步骤
 
 ```bash
-git clone <仓库地址>
+git clone https://github.com/XBAOSdev/XBAOS-subtitle-generator.git
 cd subtitle_generator
 
 # 1. 安装前端依赖（只需一次）
@@ -269,26 +270,84 @@ http://127.0.0.1:5173/?demo=1&view=editor&theme=dark
 
 ```
 src/
-├── branding.ts            产品名、官网、版本（改名只需改这里）
-├── App.vue                应用外壳：标题栏 + 侧栏 + 状态条 + 全局弹窗
-├── views/                 主窗五页（导入 / 字幕工作台 / 模型 / 设置 / 关于）
-│                          与两个独立窗口（录制音频、AI 校对），外加实时纪要两页（列表 / 工作台）
-├── components/            可复用组件（字幕表格、波形、播放器、时间码、弹窗、纪要卡片等）
-├── stores/                Pinia 状态
-├── composables/           组合式函数
-├── utils/                 纯函数工具（时间码、格式、标点与繁简后处理、字幕序列化、折行、
-│                          纪要段落派生与 Word 报告）
-├── locales/               文案
-└── styles/                设计令牌与深浅色主题
-```
+├── main.ts                 入口：字体、Pinia、挂载 App
+├── App.vue                 外壳：标题栏 + 侧栏 + 状态条 + 全局弹窗与通知
+├── branding.ts             产品名、官网、版本（显示层改名改这里）
+├── views/
+│   ├── HomeView.vue        导入与识别设置
+│   ├── EditorView.vue      字幕工作台
+│   ├── ModelView.vue       模型管理
+│   ├── SettingsView.vue    设置
+│   ├── AboutView.vue       关于、隐私说明与许可清单
+│   ├── NotesView.vue       实时纪要（列表与工作台两态）
+│   ├── RecordView.vue      独立窗口：录制音频
+│   └── AssistView.vue      独立窗口：AI 校对与翻译
+├── components/
+│   ├── AppTitlebar.vue     标题栏（窗口按钮交给系统绘制）
+│   ├── AppSidebar.vue      侧栏导航与折叠
+│   ├── AppStatusBar.vue    底栏：进度、缓存占用、推理后端
+│   ├── TimelineTrack.vue   波形时间轴与字幕块（最多 5 条泳道）
+│   ├── SubtitleTable.vue   字幕表格（多选、就地编辑、右键菜单）
+│   ├── AudioPlayer.vue     播放控制与跟播
+│   ├── FileTree.vue        项目与子项目树
+│   ├── ToolPanel.vue       批处理工具：偏移、重断行、标点、词表替换
+│   ├── SpeakerPanel.vue    讲话人称呼与合并
+│   ├── MaterialBoard.vue   识别素材区
+│   ├── SceneSelect.vue     VAD 场景选择
+│   ├── TimecodeInput.vue   时间码输入
+│   ├── Icon.vue            内联 SVG 图标集（唯一图标出处）
+│   ├── 其余：UiMenu、ToastStack、NoticeCenter、DropOverlay
+│   ├── dialogs/            导出、保存、讲话人映射、音频映射、填充空隙、
+│   │                       格式说明、不支持格式、词表查看、更新、法务
+│   ├── note/               纪要：列表、工作台、图片查看器
+│   └── recog/              识别设置：Whisper 与 Sherpa 两套面板
+├── stores/                 12 个 Pinia 模块：project 工程与队列、editor 选中与游标、
+│                           history 撤销、settings 偏好、speakers 称呼、meeting 纪要、
+│                           model 模型、update 更新、logs 日志、downloads 下载、
+│                           mediaCache 试听缓存、ui 视图与通知
+├── composables/            侧栏菜单、字幕右键菜单、播放头分条、原生标题栏、文案
+├── utils/                  纯函数：时间码与格式、字幕序列化与解析、断行与词典、
+│                           标点与繁简、段落派生、讲话人归属、导出计划、
+│                           AI 提示词与结果解析、Word 导出（docx/）、工程读写
+├── data/                   内置词表与查表数据；wrapDict.ts 由 tools/ 生成，勿手改
+├── directives/             字幕缩略图等指令
+├── legal/                  用户协议与隐私政策正文，安装器许可页也取自这里
+├── locales/                界面文案
+├── mock/                   浏览器预览用的演示数据
+├── styles/                 设计令牌、全局样式、深浅色主题、字体声明
+└── types/                  数据模型与 preload 桥的类型
 
-```
-electron/                  主进程、preload、引擎客户端、模型清单与架构探测
-engine/                    GGML 识别引擎（C++，独立进程）
-engine-onnx/               ONNX 识别引擎（C++，独立进程）
-licenses/                  随包分发的开源许可原文与清单
-models/                    模型文件（不入库）
-tools/                     开发与验证脚本（不进产物）
+electron/
+├── main.js                 窗口、IPC、引擎生命周期、单实例与关窗闸门
+├── preload.cjs             渲染进程唯一的桥（window.xbaos）
+├── engine-client.js        引擎进程客户端（JSON-RPC over stdio）
+├── meeting.js              纪要目录：工程、分段音频、批注图片、Word 报告
+├── project-file.js         .xbsgp 读写（原子写、备份、另存拒覆盖）
+├── media-cache.js          试听与波形的 WAV 缓存（3 天 / 1GB）
+├── models.js               模型查找与架构判定
+├── model-catalog.js        模型清单与许可字段
+├── model-download.js       模型下载（多源回退、SHA-256 校验）
+├── update.js               版本清单检查，只检查不下载
+├── wav-export.js           导出时拼接项目音频
+├── paths.js                运行数据与模型目录解析
+└── encoding.js             UTF-8 路径辅助
+
+engine/                     GGML 引擎（whisper.cpp，C++ 独立进程）
+├── src/main.cpp            命令循环与流式识别
+├── src/audio.hpp           解码入口与重采样
+├── src/vad.hpp             静音检测与长音频分块
+├── src/platform.hpp        UTF-8 路径转宽字符
+└── src/decoders/           dr_libs、stb_vorbis、libopus、Media Foundation
+
+engine-onnx/                ONNX 引擎（sherpa-onnx，C++ 独立进程）
+└── src/main.cpp            流式识别、说话人分离、声纹提取
+
+public/meeting-capture.js   AudioWorklet 采集脚本，必须放在 public/
+resources/diarization/      随包分发的两个分离模型
+build/                      图标、安装器美术、NSIS 脚本、安装器许可页
+licenses/                   第三方许可原文与清单
+tools/                      启动器、三个探针、引擎回归、图标与许可页生成
+docs/                       内部文档，不进 git
 ```
 
 ## 技术栈
@@ -326,7 +385,7 @@ tools/                     开发与验证脚本（不进产物）
 | 模型 | 形态 | 许可证 |
 |---|---|---|
 | Whisper 官方权重（原始模型源自 OpenAI） | GGML 单文件 | MIT |
-| Belle-whisper-large-v3-turbo-zh（BELLE-2 中文微调版） | GGML 单文件 | Apache-2.0 |
+| Belle-whisper-large-v3-turbo-zh（BELLE-2 基于 Whisper large-v3-turbo 的中文微调版） | GGML 单文件 | Apache-2.0 |
 | SenseVoice-Small（阿里巴巴通义实验室） | ONNX 目录 | FunASR Model License 1.1 |
 
 SenseVoice 的许可允许免费商用，但**要求署名并保留模型名称**。三种许可的原文与

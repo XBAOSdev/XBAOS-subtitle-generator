@@ -550,7 +550,7 @@ function rewrap(): void {
           应用
         </button>
       </div>
-      <p class="inline__hint">正数向后、负数向前；结果不小于 0</p>
+      <p class="inline__hint">正数向后，负数向前。</p>
     </div>
 
     <!-- 查找替换 -->
@@ -564,7 +564,8 @@ function rewrap(): void {
         v-model="findText"
         class="input"
         type="text"
-        placeholder="查找内容（回车找下一个，Shift+回车找上一个）"
+        placeholder="查找"
+        title="回车找下一个，Shift+回车找上一个"
         spellcheck="false"
         @keydown.enter.prevent="goTo(matchIndex + ($event.shiftKey ? -1 : 1))"
       />

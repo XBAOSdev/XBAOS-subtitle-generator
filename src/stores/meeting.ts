@@ -471,7 +471,7 @@ export const useMeetingStore = defineStore('meeting', () => {
   async function open(id: string): Promise<boolean> {
     // 收尾中换项目，正在改的那份会失去落盘目标（理由见 back()）
     if (phase.value === 'finishing') {
-      ui.notify('info', '正在收尾', '讲话人区分还没结束，稍等一下再打开别的纪要')
+      ui.notify('info', '正在收尾', '讲话人区分尚未结束。')
       return false
     }
     const api = bridge()
@@ -523,7 +523,7 @@ export const useMeetingStore = defineStore('meeting', () => {
      * 一旦在这里 closeActive()，后面的写盘会落空，这一场的区分结果就丢了。
      */
     if (phase.value === 'finishing') {
-      ui.notify('info', '正在收尾', '讲话人区分还没结束，稍等一下再返回')
+      ui.notify('info', '正在收尾', '讲话人区分尚未结束。')
       return false
     }
     if (isRecording.value) {
@@ -1057,7 +1057,7 @@ export const useMeetingStore = defineStore('meeting', () => {
           if (!isRecording.value) return
           // 自己调用 stop() 也会触发 ended，那种不算断开
           if (!streams.includes(stream)) return
-          ui.notify('warning', '录音来源已断开', '之后不会有声音写入，请在底栏切换音源或重新开始')
+          ui.notify('warning', '录音来源已断开', '之后不会记录声音，请切换音源或重新开始录音。')
         })
       }
       const node = ctx?.createMediaStreamSource(stream)
@@ -1367,11 +1367,7 @@ export const useMeetingStore = defineStore('meeting', () => {
       // 离线校正失败时，录音中随录随标的标签仍然有效，不能一并作废
       d.diarized = result.ok || labelled
       if (result.ok) {
-        ui.notify(
-          'info',
-          `已区分 ${result.speakers} 位讲话人`,
-          '点段落的称呼可以改名，也可以把这一段换成别人',
-        )
+        ui.notify('info', `已区分 ${result.speakers} 位讲话人`)
       } else if (!labelled) {
         ui.notify('warning', '讲话人校正未完成', result.message)
       }

@@ -506,12 +506,11 @@ onBeforeUnmount(() => {
         <template v-if="meeting.isRecording">
           <Icon name="wave" :size="22" />
           <p>正在收音</p>
-          <span>第一段会在停下来之后出现。连续说话超过 90 秒也会先落一段，不必等太久。</span>
+          <span>纪要文案将会在人声结束后生成。</span>
         </template>
         <template v-else>
           <Icon name="mic" :size="22" />
-          <p>还没有内容</p>
-          <span>回到列表点「开始录音」，录音结束后这里会出现带讲话人与时间的段落。</span>
+          <span>尚未录音。</span>
         </template>
       </div>
 

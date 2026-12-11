@@ -394,7 +394,7 @@ function goModelsDirSetting(): void {
             </li>
           </ul>
           <p v-else-if="!hasAnyModel" class="own__empty">模型文件夹里还没有检测到可用的模型。</p>
-          <p v-else class="own__empty">除上面的内置条目外，模型文件夹里没有其他模型。</p>
+          <p v-else class="own__empty">模型文件夹里没有其他模型。</p>
         </section>
 
         <!-- 下载来源与责任边界 -->

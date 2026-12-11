@@ -50,12 +50,13 @@ function renderDoc(doc) {
  */
 const APPENDIX = `附：第三方组件与模型许可
 
-本软件支持两套语音识别架构（whisper.cpp 与 sherpa-onnx），可换用 Whisper、
-Belle 中文微调版、SenseVoice 等多种模型。模型文件不随本软件分发，由使用者自行
-获取，其许可由各自的权利人单独确定。
+本软件支持两套语音识别架构（whisper.cpp 与 sherpa-onnx），可换用 Whisper 系列
+（含基于 Whisper 微调的中文版 Belle）与 SenseVoice 等模型。模型文件不随本软件分发，
+由使用者自行获取，其许可由各自的权利人单独确定。
 
   - Whisper 官方权重采用 MIT 许可。
-  - Belle-whisper-large-v3-turbo-zh 采用 Apache License 2.0。
+  - Belle-whisper-large-v3-turbo-zh（基于 Whisper large-v3-turbo 的中文微调版）
+    采用 Apache License 2.0。
   - SenseVoice-Small 采用 FunASR Model License 1.1：允许免费商用，但要求署名
     并保留模型名称。
 

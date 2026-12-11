@@ -706,7 +706,7 @@ function reset(): void {
                 </ul>
                 <p v-else class="hint">暂无缓存。</p>
 
-                <p class="hint">超过 3 日未使用的缓存将会在软件运行时被清除。</p>
+                <p class="hint">超过 3 日未使用的缓存在软件启动时清除。</p>
                 <p v-if="mediaCache.stats.limit > 0" class="hint">
                   缓存超过空间上限后，将会清除部分当前未被使用的缓存以释放空间。
                 </p>
@@ -823,7 +823,7 @@ function reset(): void {
                       max="4"
                       step="1"
                     />
-                    <span class="field__hint">再多会压屏，常用 2 行</span>
+                    <span class="field__hint">常用 2 行</span>
                   </label>
 
                   <label id="field-maxSegmentDuration" class="field">
@@ -836,7 +836,7 @@ function reset(): void {
                       max="30"
                       step="0.5"
                     />
-                    <span class="field__hint">单位秒，0 表示不限；超过就该考虑拆开</span>
+                    <span class="field__hint">单位秒，0 表示不限。</span>
                   </label>
                 </div>
                 <p class="punct-intro punct-intro--summary">

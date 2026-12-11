@@ -11,7 +11,7 @@
  *
  * 许可口径（硬性约束：必须免费可商用）：
  *   · Whisper 系列（small/base/turbo）—— MIT
- *   · Belle-whisper-large-v3-turbo-zh —— Apache-2.0
+ *   · Belle-whisper-large-v3-turbo-zh（基于 Whisper large-v3-turbo 微调）—— Apache-2.0
  *   · SenseVoice-Small —— FunASR Model License 1.1：允许免费商用，
  *     **但要求署名并保留模型名称**，NOTICE 里已按此写明
  * 三者都不是「同一个协议」，别在别处概括成「均为 MIT」。

@@ -141,7 +141,7 @@ MSVC `/MT` 静态链接 C 运行时与各自全部第三方依赖，不依赖 `v
 
 - **Whisper 官方权重**（`ggerganov/whisper.cpp` 分发的 ggml 格式，原始模型源自 OpenAI）
   —— **MIT**。
-- **Belle-whisper-large-v3-turbo-zh**（BELLE-2 组织发布的中文微调版）
+- **Belle-whisper-large-v3-turbo-zh**（BELLE-2 基于 Whisper large-v3-turbo 发布的中文微调版）
   —— **Apache License 2.0**，再分发或修改需保留版权与许可声明、并说明所做的修改。
 - **SenseVoice-Small**（阿里巴巴通义实验室发布，随 `FunAudioLLM/SenseVoiceSmall` 分发）
   —— **FunASR Model Open Source License Agreement 1.1**。该许可允许免费商用，

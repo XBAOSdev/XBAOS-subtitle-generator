@@ -192,7 +192,7 @@ function openRoot(): void {
           <div v-else class="notelist__empty">
             <Icon name="mic" :size="22" />
             <p>还没有纪要</p>
-            <span>在右边选择录音来源，点「开始录音」。录音过程中会自动识别并分段，结束后可加批注、导出 Word。</span>
+            <span>在右侧选择录音来源后开始录音。</span>
           </div>
         </section>
 
