@@ -229,6 +229,38 @@ function toggleCue(t: AssistReviewTarget, index: number): void {
   next[index] = next[index] === false
   setFlags(t, next)
   syncFileSelection(t)
+  cueAnchor.value = { fileId: t.fileId, index }
+}
+
+/** 条目多选的锚点：上一个不带 Shift 的勾选 */
+const cueAnchor = ref<{ fileId: string; index: number } | null>(null)
+
+/**
+ * 条目级 Shift 连选：从锚点选到这一条（闭区间），区间内全部勾上。
+ * 锚点不在同一个文件（或没有）就只当普通勾选。
+ */
+function selectCueRange(t: AssistReviewTarget, index: number): void {
+  const anchor = cueAnchor.value
+  if (!anchor || anchor.fileId !== t.fileId) {
+    toggleCue(t, index)
+    return
+  }
+  const next = [...flagsOf(t)]
+  const [lo, hi] = anchor.index <= index ? [anchor.index, index] : [index, anchor.index]
+  for (let i = lo; i <= hi; i += 1) next[i] = true
+  setFlags(t, next)
+  syncFileSelection(t)
+}
+
+/**
+ * Shift+点击条目行：整行都能连选。
+ * 捕获阶段拦掉 label 默认的「切这一条」，否则连选还会把起点那条反选掉。
+ */
+function onCueClickCapture(event: MouseEvent, t: AssistReviewTarget, index: number): void {
+  if (!event.shiftKey) return
+  event.preventDefault()
+  event.stopPropagation()
+  selectCueRange(t, index)
 }
 
 /** 该文件全选 / 全不选 */
@@ -261,6 +293,7 @@ function isPartlyPick(t: AssistReviewTarget): boolean {
 /** 恢复全部：清掉所有勾选状态，缺省即全选 */
 function resetPicks(): void {
   pickedFlags.value = {}
+  cueAnchor.value = null
 }
 
 /** 展开查看哪个文件的字幕清单（null = 全部收起） */
@@ -471,6 +504,7 @@ function syncFileSelection(t: AssistReviewTarget): void {
  * 已经被清空过，就恢复全选 —— 否则勾了还是 0 条，看起来像按钮坏了。
  */
 function toggleSelect(fileId: string): void {
+  fileAnchor.value = fileId
   if (selectedIds.value.includes(fileId)) {
     selectedIds.value = selectedIds.value.filter((id) => id !== fileId)
     return
@@ -481,6 +515,46 @@ function toggleSelect(fileId: string): void {
   if (!selectedIds.value.includes(fileId)) selectedIds.value = [...selectedIds.value, fileId]
 }
 
+/** 文件级多选的锚点：上一个不带 Shift 的勾选 */
+const fileAnchor = ref<string | null>(null)
+
+/**
+ * 文件级 Shift 连选：按当前列表顺序，从锚点选到这一条（闭区间）。
+ *
+ * 新勾上的文件若一条都没勾（之前被清空过），照 toggleSelect 的规矩恢复全选。
+ */
+function selectFileRange(fileId: string): void {
+  const ids = targets.value.map((t) => t.fileId)
+  const from = ids.indexOf(fileAnchor.value ?? fileId)
+  const to = ids.indexOf(fileId)
+  if (from < 0 || to < 0) {
+    fileAnchor.value = fileId
+    toggleSelect(fileId)
+    return
+  }
+  const [lo, hi] = from <= to ? [from, to] : [to, from]
+  const next = ids.slice(lo, hi + 1)
+  for (const id of next) {
+    const t = targets.value.find((item) => item.fileId === id)
+    if (t && pickedCount(t) === 0) setAllCues(t, true)
+  }
+  selectedIds.value = next
+}
+
+/**
+ * 处理范围的文件行：Shift 任意位置连选，Ctrl 任意位置增减。
+ * 不带修饰键时仍由 label 里的复选框负责选中。
+ */
+function onPickRowCapture(event: MouseEvent, t: AssistReviewTarget): void {
+  if (!(event.shiftKey || event.ctrlKey || event.metaKey)) return
+  const el = event.target as HTMLElement | null
+  if (el && el.closest('.pick__more')) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.shiftKey) selectFileRange(t.fileId)
+  else toggleSelect(t.fileId)
+}
+
 /**
  * 全选 / 全部取消（文件级）。
  *
@@ -488,6 +562,7 @@ function toggleSelect(fileId: string): void {
  * 只把文件 id 塞回去的话，之前被清空过的文件会以「勾着但 0 条」的样子回来。
  */
 function toggleSelectAll(): void {
+  fileAnchor.value = null
   if (isAllSelected.value) {
     selectedIds.value = []
     return
@@ -559,6 +634,7 @@ async function loadPayload(): Promise<void> {
     payload.value = params.get('task') === 'translate' ? { ...base, task: 'translate' } : base
   }
   selectedIds.value = payload.value ? payload.value.targets.map((t) => t.fileId) : []
+  fileAnchor.value = null
   resetPicks()
   openPick.value = null
 }
@@ -997,7 +1073,11 @@ onBeforeUnmount(() => {
 
             <ul class="pick" :class="{ 'pick--open': openPick !== null }">
               <li v-for="t in targets" :key="t.fileId" class="pick__item">
-                <div class="pick__row" :class="{ 'is-on': selectedIds.includes(t.fileId) }">
+                <div
+                  class="pick__row"
+                  :class="{ 'is-on': selectedIds.includes(t.fileId) }"
+                  @click.capture="onPickRowCapture($event, t)"
+                >
                   <label class="pick__main">
                     <input
                       class="pick__box"
@@ -1035,7 +1115,11 @@ onBeforeUnmount(() => {
                   </div>
                   <ul class="cues__list scroll-y">
                     <li v-for="(s, i) in usableOf(t)" :key="s.id">
-                      <label class="cue" :class="{ 'is-off': !isPicked(t, i) }">
+                      <label
+                        class="cue"
+                        :class="{ 'is-off': !isPicked(t, i) }"
+                        @click.capture="onCueClickCapture($event, t, i)"
+                      >
                         <input
                           class="cue__box"
                           type="checkbox"

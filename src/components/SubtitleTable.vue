@@ -341,8 +341,10 @@ function toggleAll(): void {
   else editor.selectedIds = [...allIds.value]
 }
 
-function onCheck(id: string): void {
-  editor.select(id, 'toggle', allIds.value)
+/** 复选框：Shift 连选，其余（含 Ctrl）切换这一条 */
+function onCheckClick(event: MouseEvent, id: string): void {
+  event.preventDefault()
+  editor.select(id, event.shiftKey ? 'range' : 'toggle', allIds.value)
 }
 
 /**
@@ -415,6 +417,25 @@ function redo(): void {
 function onRowClick(event: MouseEvent, id: string): void {
   const mode = event.shiftKey ? 'range' : event.ctrlKey || event.metaKey ? 'toggle' : 'replace'
   editor.select(id, mode, allIds.value)
+}
+
+/**
+ * 带修饰键的点击落在行内任何位置，都当作选这一行。
+ *
+ * 时间码、讲话人按钮这些控件平时点击有自己的动作；按住 Ctrl/Shift 时用户要的是
+ * 选条目。在捕获阶段先拦下来，免得点到控件上就失效。复选框自己处理，放行；
+ * 正在改的输入框也不拦（那里 Ctrl+点击 是移动光标）。
+ */
+function onRowClickCapture(event: MouseEvent): void {
+  if (!(event.shiftKey || event.ctrlKey || event.metaKey)) return
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return
+  const id = (event.currentTarget as HTMLElement).dataset.segId
+  if (!id) return
+  event.preventDefault()
+  event.stopPropagation()
+  onRowClick(event, id)
 }
 
 /**
@@ -1329,6 +1350,7 @@ function onKeydown(event: KeyboardEvent): void {
             'is-drop-target': dragOverIndex === index && dragFrom !== null && dragFrom !== index,
           }"
           @mousedown="onRowMouseDown"
+          @click.capture="onRowClickCapture"
           @click="onRowClick($event, seg.id)"
           @contextmenu="openRowMenu($event, seg)"
           @dragover="onReorderOver($event, index)"
@@ -1339,8 +1361,7 @@ function onKeydown(event: KeyboardEvent): void {
               type="checkbox"
               class="row__check"
               :checked="selectedSet.has(seg.id)"
-              @click.stop
-              @change="onCheck(seg.id)"
+              @click.stop="onCheckClick($event, seg.id)"
             />
           </span>
 

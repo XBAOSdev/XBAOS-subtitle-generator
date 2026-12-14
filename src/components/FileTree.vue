@@ -180,12 +180,19 @@ function clickItem(row: Row, entry: ViewEntry, event: MouseEvent): void {
     lastPick.value = { kind: 'item', id: entry.file.id, rowId: row.id, index: entry.index }
     return
   }
-  if (event.shiftKey && lastPick.value?.kind === 'item' && lastPick.value.rowId === row.id) {
-    const a = Math.min(lastPick.value.index, entry.index)
-    const b = Math.max(lastPick.value.index, entry.index)
-    selItems.value = row.items.slice(a, b + 1).map((f) => f.id)
-    selDrafts.value = []
-    return
+  if (event.shiftKey && lastPick.value?.kind === 'item') {
+    // 跨项目的连选：按当前能看到的样子（展开的项目、过滤后的行）拍平成一列
+    const flat = viewRows.value.flatMap((r) =>
+      r.collapsed ? [] : r.view.map((v) => v.file.id),
+    )
+    const a = flat.indexOf(lastPick.value.id)
+    const b = flat.indexOf(entry.file.id)
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a <= b ? [a, b] : [b, a]
+      selItems.value = flat.slice(lo, hi + 1)
+      selDrafts.value = []
+      return
+    }
   }
   selItems.value = [entry.file.id]
   selDrafts.value = []

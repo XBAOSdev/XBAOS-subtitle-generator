@@ -265,7 +265,31 @@ function isPicked(option: SpeakerOption): boolean {
 }
 
 function toggleSpeaker(option: SpeakerOption): void {
+  speakerAnchor.value = option.key
   speakerPicked.value = { ...speakerPicked.value, [option.key]: !isPicked(option) }
+}
+
+/** 讲话人筛选的锚点：上一个不带 Shift 的切换 */
+const speakerAnchor = ref<string | null>(null)
+
+/** Shift+点某个讲话人：从锚点选到这一位（闭区间），区间内全部勾上 */
+function onSpeakerChipCapture(event: MouseEvent, option: SpeakerOption): void {
+  if (!event.shiftKey) return
+  event.preventDefault()
+  event.stopPropagation()
+  const options = speakerOptions.value
+  const to = options.findIndex((o) => o.key === option.key)
+  if (to < 0) return
+  const from = speakerAnchor.value ? options.findIndex((o) => o.key === speakerAnchor.value) : -1
+  if (from < 0) {
+    speakerAnchor.value = option.key
+    speakerPicked.value = { ...speakerPicked.value, [option.key]: !isPicked(option) }
+    return
+  }
+  const [lo, hi] = from <= to ? [from, to] : [to, from]
+  const next = { ...speakerPicked.value }
+  for (let i = lo; i <= hi; i += 1) next[options[i].key] = true
+  speakerPicked.value = next
 }
 
 const pickedAll = computed(() => speakerOptions.value.every((o) => isPicked(o)))
@@ -283,11 +307,13 @@ const duplicateNames = computed(() => {
 })
 
 function pickAllSpeakers(): void {
+  speakerAnchor.value = null
   speakerPicked.value = {}
 }
 
 /** 全部取消：至少留一位，否则导出会变成一份空文件 */
 function pickNoneSpeakers(): void {
+  speakerAnchor.value = null
   const next: Record<string, boolean> = {}
   for (const option of speakerOptions.value) next[option.key] = false
   speakerPicked.value = next
@@ -717,6 +743,7 @@ function close(): void {
               class="spkchip"
               :class="{ 'is-on': isPicked(opt) }"
               :title="multiSource ? `${opt.name}｜${opt.sourceName}` : opt.name"
+              @click.capture="onSpeakerChipCapture($event, opt)"
             >
               <input type="checkbox" :checked="isPicked(opt)" @change="toggleSpeaker(opt)" />
               <span class="spkchip__name">{{ opt.name }}</span>

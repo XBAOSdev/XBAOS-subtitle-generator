@@ -60,8 +60,30 @@ function openRow(row: MeetingSummary): void {
   void meeting.open(row.id)
 }
 
-function toggleRow(row: MeetingSummary): void {
-  meeting.selectRow(row.id, 'toggle')
+/**
+ * 行点击：带修饰键就是选，不带修饰键才是进入。
+ *
+ * Ctrl 点整行都能增减选中，Shift 点整行从锚点连选到这一行 —— 不必瞄准那个
+ * 小复选框。不带修饰键时只有复选框能选，点行是进入纪要。
+ */
+function onRowClick(event: MouseEvent, row: MeetingSummary): void {
+  if (event.shiftKey) {
+    event.preventDefault()
+    meeting.selectRow(row.id, 'range')
+    return
+  }
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    meeting.selectRow(row.id, 'toggle')
+    return
+  }
+  openRow(row)
+}
+
+/** 复选框：Shift 连选，其余切换这一条 */
+function onCheckClick(event: MouseEvent, row: MeetingSummary): void {
+  event.preventDefault()
+  meeting.selectRow(row.id, event.shiftKey ? 'range' : 'toggle')
 }
 
 async function startRename(id: string): Promise<void> {
@@ -137,15 +159,14 @@ function openRoot(): void {
                 'is-selected': meeting.selectedIds.includes(row.id),
               }"
               :title="'打开「' + row.name + '」'"
-              @click="openRow(row)"
+              @click="onRowClick($event, row)"
             >
               <input
                 class="noterow__check"
                 type="checkbox"
                 :checked="meeting.selectedIds.includes(row.id)"
                 :aria-label="'选中「' + row.name + '」'"
-                @click.stop
-                @change="toggleRow(row)"
+                @click.stop="onCheckClick($event, row)"
               />
 
               <div class="noterow__main">

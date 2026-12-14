@@ -296,6 +296,7 @@ const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ['Delete'], label: '删除选中的字幕' },
   { keys: ['Ctrl', 'A'], label: '全选字幕' },
   { keys: ['Ctrl', '单击'], label: '多选（时间轴与列表通用）' },
+  { keys: ['Shift', '单击'], label: '连选一段（时间轴与列表通用）' },
   { keys: ['Ctrl', 'M'], label: '合并选中的字幕' },
   {
     keys: ['Ctrl', 'B'],

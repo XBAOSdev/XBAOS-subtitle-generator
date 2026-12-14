@@ -469,14 +469,29 @@ function prunedAfterEdit(): void {
   requestDraw()
 }
 
-function selectClip(id: string, additive: boolean): void {
-  if (!additive) {
-    selection.value = [id]
+/** 片段多选的锚点：上一次不带 Shift 的选择 */
+const clipAnchor = ref<string | null>(null)
+
+function selectClip(id: string, event: PointerEvent): void {
+  if (event.shiftKey) {
+    const ids = clips.value.map((c) => c.id)
+    const from = ids.indexOf(clipAnchor.value ?? id)
+    const to = ids.indexOf(id)
+    if (from >= 0 && to >= 0) {
+      const [lo, hi] = from <= to ? [from, to] : [to, from]
+      selection.value = ids.slice(lo, hi + 1)
+      return
+    }
+  }
+  if (event.ctrlKey || event.metaKey) {
+    selection.value = selection.value.includes(id)
+      ? selection.value.filter((x) => x !== id)
+      : [...selection.value, id]
+    clipAnchor.value = id
     return
   }
-  selection.value = selection.value.includes(id)
-    ? selection.value.filter((x) => x !== id)
-    : [...selection.value, id]
+  selection.value = [id]
+  clipAnchor.value = id
 }
 
 const selectedCount = computed(() => selection.value.length)
@@ -1236,7 +1251,7 @@ watch(joinedSec, () => requestDraw())
                 class="clip"
                 :class="{ 'is-selected': selection.includes(clip.id) }"
                 :style="{ left: `${(from / Math.max(0.001, joinedSec)) * 100}%`, width: `${((to - from) / Math.max(0.001, joinedSec)) * 100}%` }"
-                @pointerdown.stop="selectClip(clip.id, $event.ctrlKey || $event.metaKey || $event.shiftKey)"
+                @pointerdown.stop="selectClip(clip.id, $event)"
               >
                 <span
                   class="clip__edge clip__edge--start"
@@ -1291,7 +1306,7 @@ watch(joinedSec, () => requestDraw())
           </div>
 
           <p class="rec__hint">
-            点片段选中（Ctrl 多选），点空白处取消选中并把游标移过去；拖片段两边微调，
+            点片段选中（Ctrl 多选，Shift 连选），点空白处取消选中并把游标移过去；拖片段两边微调，
             拖游标定位，<span class="mono">Ctrl+B</span> 在游标处分割，<span class="mono">Delete</span>
             删掉选中的段 —— 后面的段会自动补位接上。
           </p>
