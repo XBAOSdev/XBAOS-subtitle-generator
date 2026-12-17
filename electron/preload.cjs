@@ -203,8 +203,9 @@ contextBridge.exposeInMainWorld('xbaos', {
   },
 
   // ---- AI 校对辅助窗口
-  // 走「剪贴板中转」：软件本身不联网，提示词由用户手工粘贴到网页版 AI，
-  // 结果再由用户复制回来。这里只负责开窗、置顶、读写剪贴板与中转数据。
+  // 手动模式走「剪贴板中转」：提示词由用户手工粘贴到网页版 AI，结果再复制回来。
+  // API 模式则由主进程用用户自己的 Key 直连外部服务（见 ai-api.js）。
+  // 这里只负责开窗、置顶、读写剪贴板与中转数据。
   assist: {
     /** 打开辅助窗口。payload: { targets: [{ fileId, fileName, durationSec, segments }], settings } */
     open: (payload) => ipcRenderer.invoke('assist:open', payload),
@@ -224,7 +225,27 @@ contextBridge.exposeInMainWorld('xbaos', {
     onClosed: (cb) => subscribe('assist:closed', cb),
     /** 辅助窗口侧：窗口被重复打开时重新取一次数据 */
     onRefresh: (cb) => subscribe('assist:refresh', cb),
+    /** 辅助窗口侧：放弃当前进度，关窗并把主窗口带到设置页的 API 管理 */
+    gotoSettings: () => ipcRenderer.invoke('assist:gotoSettings'),
   },
+
+  /**
+   * 外部 AI 接口（OpenAI 兼容）。
+   *
+   * Key 只存在主进程（safeStorage 加密后落盘）；这里没有任何接口能取回明文，
+   * 渲染进程只知道「有没有 Key」与指纹。
+   */
+  api: {
+    getConfig: () => ipcRenderer.invoke('ai:getConfig'),
+    saveConfig: (patch) => ipcRenderer.invoke('ai:setConfig', patch),
+    test: (options) => ipcRenderer.invoke('ai:test', options),
+    listModels: (options) => ipcRenderer.invoke('ai:listModels', options),
+    chat: (options) => ipcRenderer.invoke('ai:chat', options),
+    abort: () => ipcRenderer.invoke('ai:abort'),
+  },
+
+  /** 主窗口侧：别的窗口请求它导航（例如去设置页的某一节） */
+  onNavigate: (cb) => subscribe('app:navigate', cb),
 
   // ---- 录制音频窗口
   // 采集本身（getDisplayMedia / getUserMedia / Web Audio）全在渲染进程里做，

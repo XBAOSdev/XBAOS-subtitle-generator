@@ -11,6 +11,7 @@
  */
 
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, screen, session, shell, clipboard, desktopCapturer } from 'electron'
+import { registerAiApi } from './ai-api.js'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs/promises'
@@ -2030,6 +2031,22 @@ function registerIpc() {
     return { ok: true }
   })
 
+  /**
+   * 辅助窗口的「去设置里开启 API 模式」。
+   *
+   * 关掉辅助窗口（它的进度本来就不保存），把主窗口拉到最前并让它跳到设置页的
+   * API 管理分组。渲染进程里的 ui store 听 `app:navigate` 一条消息就够了。
+   */
+  ipcMain.handle('assist:gotoSettings', () => {
+    if (assistWindow && !assistWindow.isDestroyed()) assistWindow.close()
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false }
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    mainWindow.webContents.send('app:navigate', { view: 'settings', anchor: 'sec-api' })
+    return { ok: true }
+  })
+
   // ---- 录制音频窗口
   // 只**新增**这几条，assist 的三件套（open / submit / close）一个没动。
   ipcMain.handle('record:open', () => {
@@ -2730,6 +2747,7 @@ app.whenReady().then(async () => {
   customModelsDir = readCustomModelsDir()
 
   registerIpc()
+  registerAiApi()
   createWindow()
   /*
    * 冷启动就是「双击了一个 .xbsgp」：把路径存进待打开槽位。

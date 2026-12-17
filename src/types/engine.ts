@@ -788,6 +788,8 @@ export interface XbaosBridge {
     onClosed: (cb: (payload: boolean) => void) => () => void
     /** 辅助窗口侧：窗口被重复打开时重新取一次数据 */
     onRefresh: (cb: (payload: boolean) => void) => () => void
+    /** 辅助窗口侧：放弃当前进度，关窗并把主窗口带到设置页的 API 管理 */
+    gotoSettings: () => Promise<{ ok: boolean }>
   }
 
   /**
@@ -900,7 +902,97 @@ export interface XbaosBridge {
   diag: {
     export: () => Promise<{ ok: boolean; file?: string; message?: string }>
   }
+
+  /**
+   * 外部 AI 接口（OpenAI 兼容的 Chat Completions）。
+   *
+   * API Key 只在主进程里，用 safeStorage 加密后存盘；这里没有任何方法能取回
+   * 明文 Key。`getConfig` 只告诉渲染进程「有没有 Key」与指纹。
+   */
+  api: {
+    getConfig: () => Promise<AiApiConfig>
+    saveConfig: (patch: AiApiConfigPatch) => Promise<AiApiSaveResult>
+    /** 用当前（或传入的）地址、Key 访问 /models，验证连通性与 Key 是否有效 */
+    test: (options?: { baseUrl?: string; apiKey?: string }) => Promise<AiApiTestResult>
+    /** 取服务商的模型列表（设置页「获取可用模型」） */
+    listModels: (options?: { baseUrl?: string; apiKey?: string }) => Promise<AiApiModelsResult>
+    /** 发一次非流式的对话请求，返回回复正文、用量与耗时 */
+    chat: (options: { task: AiApiTask; prompt: string }) => Promise<AiApiChatResult>
+    abort: () => Promise<{ ok: boolean }>
+  }
+
+  /** 主窗口侧：别的窗口请求它导航（例如去设置页的某一节） */
+  onNavigate: (cb: (payload: { view: 'settings'; anchor?: string }) => void) => () => void
 }
+
+/* ------------------------------------------------------------------ 外部 AI API */
+
+/** 外部 AI 接口能用于哪些功能。目前只有校对与翻译 */
+export type AiApiTask = 'review' | 'translate'
+
+export interface AiApiConfig {
+  /** 选中的服务商预设 id（src/data/apiProviders.ts）；自定义为 'custom'，未选为空串 */
+  provider: string
+  baseUrl: string
+  model: string
+  enabled: { review: boolean; translate: boolean }
+  /** 是否已保存 API Key（永远不返回 Key 本身） */
+  hasKey: boolean
+  /** 已保存 Key 的尾部指纹，例如「…ab12」；没有 Key 时为空串 */
+  keyHint: string
+  /** 已保存的 Key 属于哪一家服务商；当前选的是别家时需要重新填写 */
+  keyProvider: string
+  /** 系统凭据加密是否可用（Windows 上是 DPAPI） */
+  secure: boolean
+}
+
+export interface AiApiConfigPatch {
+  provider?: string
+  baseUrl?: string
+  model?: string
+  /** 新密钥；留空表示保持已保存的那份 */
+  apiKey?: string
+  /** 删除已保存的密钥（同时会关闭两个功能的 API 模式） */
+  clearKey?: boolean
+  enabled?: Partial<{ review: boolean; translate: boolean }>
+}
+
+export type AiApiSaveResult =
+  | { ok: true; config: AiApiConfig }
+  | { ok: false; message: string; config: AiApiConfig }
+
+export interface AiApiTestResult {
+  ok: boolean
+  message: string
+  models?: string[]
+}
+
+/** 取模型列表的结果 */
+export type AiApiModelsResult =
+  | { ok: true; models: string[] }
+  | { ok: false; message: string; models: string[] }
+
+/** 一次调用的用量。服务商没返回的字段为 null，不编造 */
+export interface AiApiUsage {
+  prompt: number | null
+  completion: number | null
+  total: number
+  /** 输入里命中提示词缓存的 Token（DeepSeek 的 prompt_cache_hit_tokens 或 OpenAI 的 cached_tokens） */
+  cacheHit: number | null
+  /** 输入里未命中缓存的 Token */
+  cacheMiss: number | null
+}
+
+export type AiApiChatResult =
+  | {
+      ok: true
+      content: string
+      usage: AiApiUsage | null
+      model: string
+      finishReason: string | null
+      elapsedMs: number
+    }
+  | { ok: false; message: string; status?: number }
 
 /** 一个待校对的文件 */
 export interface AssistReviewTarget {

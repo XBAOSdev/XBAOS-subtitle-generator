@@ -41,6 +41,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   { id: 'engine', label: '识别与性能', icon: 'cpu' },
   { id: 'subtitle', label: '字幕处理', icon: 'type' },
   { id: 'ai', label: 'AI 辅助', icon: 'spell-check' },
+  { id: 'api', label: 'API 管理', icon: 'zap' },
   { id: 'export', label: '导出', icon: 'save' },
   { id: 'words', label: '词表', icon: 'book' },
   { id: 'shortcut', label: '快捷键', icon: 'keyboard' },
@@ -205,6 +206,48 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = [
     anchor: 'field-ai-tip',
     group: 'ai',
     keywords: ['气泡', '提示', '引导', '新手', '关掉', '不再提示', '悬浮'],
+  },
+
+  // ---- API 模式
+  {
+    id: 'api-enabled',
+    label: 'API 模式',
+    section: 'sec-api',
+    anchor: 'field-api-enabled',
+    group: 'api',
+    keywords: ['api', '接口', '外部', '校对', '翻译', '启用', '一键'],
+  },
+  {
+    id: 'api-provider',
+    label: 'API 服务商',
+    section: 'sec-api',
+    anchor: 'field-api-provider',
+    group: 'api',
+    keywords: ['api', '服务商', '厂商', '供应商', 'provider', 'deepseek', '通义千问', 'qwen', 'kimi', '智谱', 'zhipu', 'openai', '硅基流动', '自定义接口'],
+  },
+  {
+    id: 'api-base',
+    label: '接口地址',
+    section: 'sec-api',
+    anchor: 'field-api-base',
+    group: 'api',
+    keywords: ['api', '地址', '接口', 'base url', 'endpoint', '自定义接口'],
+  },
+  {
+    id: 'api-key',
+    label: 'API Key',
+    section: 'sec-api',
+    anchor: 'field-api-key',
+    group: 'api',
+    keywords: ['api', 'key', '密钥', '令牌', 'token', '密码'],
+  },
+  {
+    id: 'api-model',
+    label: 'API 模型名称',
+    section: 'sec-api',
+    anchor: 'field-api-model',
+    group: 'api',
+    keywords: ['api', '模型', 'model', 'deepseek-chat', 'deepseek-reasoner'],
   },
 
   // ---- 导出

@@ -203,6 +203,7 @@ const isRecordWindow = new URLSearchParams(window.location.search).get('window')
 const isSubWindow = isAssistWindow || isRecordWindow
 
 let offAssistResult: (() => void) | undefined
+let offNavigate: (() => void) | undefined
 let offAssistClosed: (() => void) | undefined
 let offRecordSaved: (() => void) | undefined
 let offRecordClosed: (() => void) | undefined
@@ -617,6 +618,10 @@ onMounted(() => {
   if (settings.checkUpdateOnStart && !devUpdateInjected) void update.check()
 
   offAssistResult = window.xbaos?.assist?.onResult(onAssistResult)
+  offNavigate = window.xbaos?.onNavigate?.((payload) => {
+    // 别的窗口（AI 辅助窗口）请求主窗口跳到设置页的某一节
+    if (payload?.view === 'settings') ui.navigate('settings', payload.anchor)
+  })
   offAssistClosed = window.xbaos?.assist?.onClosed(onAssistClosed)
   offRecordSaved = window.xbaos?.record?.onSaved((filePath) => void onRecordSaved(filePath))
   offRecordClosed = window.xbaos?.record?.onClosed(onRecordClosed)
@@ -664,6 +669,7 @@ onBeforeUnmount(() => {
   void project.writeAutosave()
   project.stopAutosave()
   offAssistResult?.()
+  offNavigate?.()
   offEngineLog?.()
   offProjectPending?.()
   offAssistClosed?.()

@@ -4,6 +4,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useModelStore } from '@/stores/model'
 import { useUiStore } from '@/stores/ui'
 import type { PunctuationMode } from '@/types'
+import type { AiApiConfig, AiApiConfigPatch } from '@/types/engine'
 import { PAUSE_PUNCT_LABELS } from '@/utils/punctuation'
 import { parseReplaceDict } from '@/utils/dictReplace'
 import { buildWrapWords, wrapDictSize } from '@/utils/wrapWords'
@@ -25,6 +26,7 @@ import {
 import Icon from '@/components/Icon.vue'
 import WordbookDialog from '@/components/dialogs/WordbookDialog.vue'
 import { useMediaCacheStore } from '@/stores/mediaCache'
+import { API_PROVIDER_CUSTOM, API_PROVIDER_PRESETS, providerById, providerIdOf } from '@/data/apiProviders'
 import { formatBytes } from '@/utils/format'
 
 const settings = useSettingsStore()
@@ -373,6 +375,205 @@ watch(
   () => ui.settingsAnchor,
   () => consumeAnchor(),
 )
+
+/* ------------------------------------------------------------ API 模式 */
+
+/**
+ * API 管理。
+ *
+ * 真正的 Key 只存在主进程里（safeStorage 加密后落盘）；这里拿到的只有
+ * 「有没有 Key」和尾部指纹。输入框里的 Key 保存后立刻清空，页面不保留明文。
+ */
+const apiBridge = window.xbaos?.api
+const apiConfigured = ref(false)
+const apiProvider = ref('')
+const apiModelOptions = ref<string[]>([])
+const apiEnabledReview = ref(false)
+const apiEnabledTranslate = ref(false)
+const apiBaseUrl = ref('')
+const apiModel = ref('')
+const apiKeyInput = ref('')
+const apiHasKey = ref(false)
+const apiKeyHint = ref('')
+const apiKeyProvider = ref('')
+/** 已保存的密钥是不是当前这家服务商的。换了服务商要重新填 */
+const apiKeyUsable = computed(() => apiHasKey.value && apiKeyProvider.value === apiProvider.value)
+const apiBusy = ref(false)
+const apiMessage = ref('')
+const apiMessageKind = ref<'info' | 'success' | 'error'>('info')
+
+/** 模型下拉当前可选项：取回的真实列表优先，没有就用预设里的常见模型 */
+const apiModelChoices = computed(() => {
+  if (apiModelOptions.value.length > 0) return apiModelOptions.value
+  return providerById(apiProvider.value)?.models ?? []
+})
+
+function applyApiConfig(config: AiApiConfig): void {
+  apiConfigured.value = true
+  apiEnabledReview.value = config.enabled.review
+  apiEnabledTranslate.value = config.enabled.translate
+  apiProvider.value = config.provider || providerIdOf(config.baseUrl)
+  apiModelOptions.value = []
+  apiBaseUrl.value = config.baseUrl
+  apiModel.value = config.model
+  apiHasKey.value = config.hasKey
+  apiKeyHint.value = config.keyHint
+  apiKeyProvider.value = config.keyProvider
+  apiKeyInput.value = ''
+}
+
+function apiSay(text: string, kind: 'info' | 'success' | 'error' = 'info'): void {
+  apiMessage.value = text
+  apiMessageKind.value = kind
+}
+
+async function refreshApi(): Promise<void> {
+  if (!apiBridge) return
+  try {
+    applyApiConfig(await apiBridge.getConfig())
+  } catch {
+    /* 读取失败时保持原样，用户可以刷新页面重试 */
+  }
+}
+
+onMounted(() => {
+  void refreshApi()
+})
+
+/** 保存一个补丁。失败时主进程会带回当前配置，界面据此回滚开关。 */
+async function saveApi(patch: AiApiConfigPatch): Promise<boolean> {
+  if (!apiBridge) {
+    ui.notify('info', '浏览器预览不支持 API 模式', '请在桌面应用中使用')
+    return false
+  }
+  apiBusy.value = true
+  try {
+    const res = await apiBridge.saveConfig(patch)
+    applyApiConfig(res.config)
+    if (!res.ok) {
+      apiSay(res.message, 'error')
+      ui.notify('error', 'API 设置未保存', res.message)
+      return false
+    }
+    return true
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '保存失败'
+    apiSay(msg, 'error')
+    ui.notify('error', 'API 设置未保存', msg)
+    return false
+  } finally {
+    apiBusy.value = false
+  }
+}
+
+/** 换了服务商：地址跟着预设走，模型停在预设的第一项，之前取回的列表作废 */
+function onProviderChange(): void {
+  apiModelOptions.value = []
+  apiMessage.value = ''
+  const preset = providerById(apiProvider.value)
+  if (preset) {
+    apiBaseUrl.value = preset.baseUrl
+    apiModel.value = preset.models[0] ?? ''
+    return
+  }
+  // 自定义：地址与模型都由用户填，不沿用上一家的
+  apiBaseUrl.value = ''
+  apiModel.value = ''
+}
+
+/** 界面里填了、还没点保存的内容一起提交：直接点开关也不会丢掉刚填的 Key */
+function pendingFields(): AiApiConfigPatch {
+  const patch: AiApiConfigPatch = {
+    provider: apiProvider.value,
+    baseUrl: apiBaseUrl.value.trim(),
+    model: apiModel.value.trim(),
+  }
+  const key = apiKeyInput.value.trim()
+  if (key) patch.apiKey = key
+  return patch
+}
+
+/** 向服务商要模型列表；还没保存的 Key 直接拿来试 */
+async function onApiFetchModels(): Promise<void> {
+  if (!apiBridge || apiBusy.value) return
+  apiBusy.value = true
+  apiSay('正在获取模型列表…')
+  try {
+    const r = await apiBridge.listModels({
+      baseUrl: apiBaseUrl.value.trim(),
+      apiKey: apiKeyInput.value.trim() || undefined,
+    })
+    if (!r.ok) {
+      apiSay(r.message, 'error')
+      return
+    }
+    apiModelOptions.value = r.models
+    if (!apiModel.value || !r.models.includes(apiModel.value)) apiModel.value = r.models[0] ?? apiModel.value
+    apiSay(`共 ${r.models.length} 个模型。`, 'success')
+  } catch (err) {
+    apiSay(err instanceof Error ? err.message : '获取失败', 'error')
+  } finally {
+    apiBusy.value = false
+  }
+}
+
+/** 启用状态的文案按当前实际开着几项来定，不按刚点了哪个按钮 */
+function apiEnableSummary(): string {
+  const review = apiEnabledReview.value
+  const translate = apiEnabledTranslate.value
+  if (!review && !translate) return '已全部停用。'
+  if (review && translate) return '已全部开启。'
+  return review ? '校对已开启。' : '翻译已开启。'
+}
+
+async function onApiToggle(): Promise<void> {
+  const ok = await saveApi({
+    ...pendingFields(),
+    enabled: { review: apiEnabledReview.value, translate: apiEnabledTranslate.value },
+  })
+  if (ok) apiSay(apiEnableSummary(), 'success')
+}
+
+async function onApiAll(on: boolean): Promise<void> {
+  apiEnabledReview.value = on
+  apiEnabledTranslate.value = on
+  const ok = await saveApi({
+    ...pendingFields(),
+    enabled: { review: on, translate: on },
+  })
+  if (ok) {
+    apiSay(apiEnableSummary(), 'success')
+  }
+}
+
+async function onApiSave(test: boolean): Promise<void> {
+  const key = apiKeyInput.value.trim()
+  const ok = await saveApi(pendingFields())
+  if (!ok) return
+  if (!test) {
+    apiSay('已保存。', 'success')
+    ui.notify('success', '已保存')
+    return
+  }
+  if (!apiBridge) return
+  apiBusy.value = true
+  apiSay('正在测试…')
+  try {
+    const r = await apiBridge.test({ baseUrl: apiBaseUrl.value.trim(), apiKey: key || undefined })
+    apiSay(r.message, r.ok ? 'success' : 'error')
+    ui.notify(r.ok ? 'success' : 'error', r.ok ? '连接成功' : '连接失败', r.message)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '测试失败'
+    apiSay(msg, 'error')
+  } finally {
+    apiBusy.value = false
+  }
+}
+
+async function onApiClearKey(): Promise<void> {
+  const ok = await saveApi({ clearKey: true, enabled: { review: false, translate: false } })
+  if (ok) apiSay('已删除密钥。', 'success')
+}
 
 /**
  * 更改模型存储位置。
@@ -954,6 +1155,131 @@ function reset(): void {
                   识别完成后，编辑器底部「AI 校对」按钮上方会出现一段提示。关掉后不再出现；
                   重新打开时会连「不再提示」一起复位。
                 </p>
+              </div>
+            </section>
+          </div>
+          <!-- ------------------------------------------------------- API 管理 -->
+          <div v-show="ui.settingsGroup === 'api'" class="setgroup">
+            <section id="sec-api" class="block">
+              <div class="block__head">
+                <Icon name="zap" :size="14" />
+                <span class="block__title">API 管理</span>
+              </div>
+              <div class="block__body">
+                <p class="hint">用自己的 AI 服务完成校对与翻译，费用由服务商按用量收取。</p>
+
+                <div id="field-api-enabled" class="apicfg__row apicfg__row--first">
+                  <span class="field__label">启用</span>
+                  <label class="apicfg__check">
+                    <input
+                      v-model="apiEnabledReview"
+                      type="checkbox"
+                      :disabled="apiBusy || !apiConfigured"
+                      @change="onApiToggle"
+                    />
+                    <span>校对</span>
+                  </label>
+                  <label class="apicfg__check">
+                    <input
+                      v-model="apiEnabledTranslate"
+                      type="checkbox"
+                      :disabled="apiBusy || !apiConfigured"
+                      @change="onApiToggle"
+                    />
+                    <span>翻译</span>
+                  </label>
+                  <span class="spacer" />
+                  <button class="link" type="button" :disabled="apiBusy || !apiConfigured || !apiProvider" @click="onApiAll(true)">
+                    全部启用
+                  </button>
+                  <button class="link" type="button" :disabled="apiBusy || !apiConfigured" @click="onApiAll(false)">
+                    全部停用
+                  </button>
+                </div>
+
+                <label id="field-api-provider" class="field">
+                  <span class="field__label">服务商</span>
+                  <select
+                    v-model="apiProvider"
+                    class="select apicfg__select"
+                    :disabled="apiBusy || !apiConfigured"
+                    @change="onProviderChange"
+                  >
+                    <option value="" disabled>选择服务商</option>
+                    <option v-for="p in API_PROVIDER_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+                    <option :value="API_PROVIDER_CUSTOM">自定义接口</option>
+                  </select>
+                </label>
+
+                <label v-if="apiProvider === API_PROVIDER_CUSTOM" id="field-api-base" class="field">
+                  <span class="field__label">接口地址</span>
+                  <input
+                    v-model.trim="apiBaseUrl"
+                    class="apicfg__input mono"
+                    type="url"
+                    placeholder="https://example.com/v1"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                </label>
+
+                <label id="field-api-key" class="field">
+                  <span class="field__label">API 密钥</span>
+                  <input
+                    v-model="apiKeyInput"
+                    class="apicfg__input mono"
+                    type="password"
+                    :placeholder="apiKeyUsable ? `已保存（${apiKeyHint}）` : '粘贴服务商的 API 密钥'"
+                    spellcheck="false"
+                    autocomplete="new-password"
+                  />
+                  <span class="field__hint">加密保存在本机。</span>
+                </label>
+
+                <div id="field-api-model" class="field">
+                  <span class="field__label">模型</span>
+                  <div class="apicfg__row apicfg__row--tight">
+                    <select v-if="apiModelChoices.length > 0" v-model="apiModel" class="select apicfg__select">
+                      <option v-for="m in apiModelChoices" :key="m" :value="m">{{ m }}</option>
+                    </select>
+                    <input
+                      v-else
+                      v-model.trim="apiModel"
+                      class="input mono apicfg__model-input"
+                      type="text"
+                      placeholder="模型名称"
+                      spellcheck="false"
+                      autocomplete="off"
+                    />
+                    <button
+                      class="btn btn--sm"
+                      type="button"
+                      :disabled="apiBusy || !apiConfigured || !apiProvider"
+                      @click="onApiFetchModels"
+                    >
+                      获取可用模型
+                    </button>
+                  </div>
+                </div>
+
+                <div class="row-actions">
+                  <button class="btn btn--sm btn--primary" type="button" :disabled="apiBusy || !apiConfigured" @click="onApiSave(true)">
+                    保存并测试
+                  </button>
+                  <button class="btn btn--sm" type="button" :disabled="apiBusy || !apiConfigured" @click="onApiSave(false)">
+                    保存
+                  </button>
+                  <button
+                    v-if="apiHasKey"
+                    class="btn btn--sm btn--ghost"
+                    type="button"
+                    :disabled="apiBusy"
+                    @click="onApiClearKey"
+                  >
+                    删除密钥
+                  </button>
+                  <span v-if="apiMessage" class="apicfg__msg" :class="`is-${apiMessageKind}`">{{ apiMessage }}</span>
+                </div>
               </div>
             </section>
           </div>
@@ -1900,5 +2226,78 @@ function reset(): void {
   .wb-stats {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* ---------- API 模式 ---------- */
+.apicfg__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+}
+
+.apicfg__row--first {
+  gap: var(--space-4);
+}
+
+.apicfg__row--tight {
+  margin-top: 0;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+}
+
+.apicfg__select {
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.apicfg__model-input {
+  max-width: 340px;
+  height: 32px;
+}
+
+.apicfg__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.apicfg__input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-surface);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.apicfg__input::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 0.75;
+}
+
+.apicfg__input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+
+.apicfg__msg {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+  align-self: center;
+}
+
+.apicfg__msg.is-success {
+  color: var(--color-success);
+}
+
+.apicfg__msg.is-error {
+  color: var(--color-danger);
 }
 </style>

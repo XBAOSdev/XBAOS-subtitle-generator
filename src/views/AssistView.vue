@@ -6,7 +6,9 @@
  * 因为它要陪用户跑完一段"跳出软件"的流程：准备提示词 → 去网页版 AI 粘贴 →
  * 把结果复制回来 → 在这个窗口里确认覆盖。窗口默认置顶，方便来回切换。
  *
- * 本窗口自身不发起任何网络请求，只读写剪贴板。离开本机的网络请求由用户自己在浏览器里发起。
+ * 手动模式下本窗口不发起任何网络请求，只读写剪贴板；离开本机的请求由用户自己在浏览器里发起。
+ * 在设置里为这一项开启 API 模式后，请求改由主进程用用户自己的 Key 发出（electron/ai-api.js），
+ * 本窗口只负责把同一份提示词交出去，拿回复正文与用量回来 —— 解析、校验、对照、覆盖全走原流程。
  *
  * 提示词在**这里**拼，不在主窗口 —— 因为第 1 步要让用户挑文件、贴原文稿，
  * 这两件事都会改变提示词的内容。主窗口只把「原料」送过来。
@@ -14,7 +16,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import { useNativeChrome } from '@/composables/useNativeChrome'
-import type { AssistReviewPayload, AssistReviewTarget } from '@/types/engine'
+import type {
+  AiApiConfig,
+  AiApiUsage,
+  AssistReviewPayload,
+  AssistReviewTarget,
+} from '@/types/engine'
 import type { SubtitleSegment } from '@/types'
 import {
   parseModelOutput,
@@ -60,12 +67,15 @@ const payload = ref<AssistReviewPayload | null>(null)
  */
 const isTranslate = computed(() => payload.value?.task === 'translate')
 
-/** 三个步骤的标题，步骤条靠 stepIndex 决定高亮与打勾 */
-const STEP_LABELS = computed(() =>
-  isTranslate.value
+/** 步骤条的标题。API 模式没有「粘贴到 AI 助手」这一步，只剩准备与看结果 */
+const STEP_LABELS = computed(() => {
+  if (apiOn.value) {
+    return isTranslate.value ? ['准备翻译', '查看结果'] : ['准备校对', '查看结果']
+  }
+  return isTranslate.value
     ? ['准备提示词', '粘贴到 AI 助手', '取回译文']
-    : ['准备提示词', '粘贴到 AI 助手', '取回结果'],
-)
+    : ['准备提示词', '粘贴到 AI 助手', '取回结果']
+})
 // 不默认置顶：这段流程本身就要求用户切到浏览器里的 AI 助手，长期钉在最前
 // 只会挡住别的窗口。初始值以真实窗口状态为准（见 loadPayload），这里只是兜底。
 const onTop = ref(false)
@@ -337,7 +347,10 @@ const scopeSummary = computed(() =>
 
 
 /** 当前处于第几步（0 起）。步骤条用它算高亮与打勾 */
-const stepIndex = computed(() => (step.value === 'copy' ? 0 : step.value === 'paste' ? 1 : 2))
+const stepIndex = computed(() => {
+  if (apiOn.value) return step.value === 'copy' ? 0 : 1
+  return step.value === 'copy' ? 0 : step.value === 'paste' ? 1 : 2
+})
 
 /* ------------------------------------------------------- 原文案相似度 */
 
@@ -639,6 +652,129 @@ async function loadPayload(): Promise<void> {
   openPick.value = null
 }
 
+/* ------------------------------------------------------------ API 模式 */
+
+/**
+ * API 模式：用设置里配好的外部 AI 服务直接拿回复，省掉「复制提示词 → 去网页 →
+ * 粘贴回来」。是否走 API 由设置页按功能决定；Key 只存在主进程，这里读到的配置
+ * 只有地址、模型名、开关与「有没有 Key」。
+ */
+const apiConfig = ref<AiApiConfig | null>(null)
+const apiBusy = ref(false)
+/** 最近一次 API 调用的用量与耗时。切回重选 / 重新校对时清空 */
+const apiStats = ref<{
+  model: string
+  elapsedMs: number
+  usage: AiApiUsage | null
+  finishReason: string | null
+} | null>(null)
+
+/** 当前任务（校对 / 翻译）是否走 API。没配置或没开这一项都算手动 */
+const apiOn = computed(() => {
+  const c = apiConfig.value
+  if (!c) return false
+  return isTranslate.value ? c.enabled.translate : c.enabled.review
+})
+
+const apiConfirmOpen = ref(false)
+
+async function refreshApiConfig(): Promise<void> {
+  const api = bridge?.api
+  if (!api) {
+    apiConfig.value = null
+    return
+  }
+  try {
+    apiConfig.value = await api.getConfig()
+  } catch {
+    /* 读取失败保持原样 */
+  }
+}
+
+const onApiWindowFocus = (): void => {
+  void refreshApiConfig()
+}
+
+async function runApi(): Promise<void> {
+  const api = bridge?.api
+  if (!api || !apiOn.value) return
+  const list = activeTargets.value
+  if (list.length === 0) {
+    note('请先勾选要处理的文件与字幕。', 'error')
+    return
+  }
+  if (!canCopy.value || busy.value) return
+
+  busy.value = true
+  apiBusy.value = true
+  apiStats.value = null
+  noteText.value = ''
+  results.value = []
+  summary.value = null
+  expandedId.value = null
+  parseError.value = ''
+  submitted.value = false
+  note(isTranslate.value ? '正在翻译…' : '正在校对…')
+
+  try {
+    const res = await api.chat({
+      task: isTranslate.value ? 'translate' : 'review',
+      prompt: promptText.value,
+    })
+    if (!res.ok) {
+      note(res.message, 'error')
+      return
+    }
+    apiStats.value = {
+      model: res.model,
+      elapsedMs: res.elapsedMs,
+      usage: res.usage,
+      finishReason: res.finishReason,
+    }
+    step.value = 'apply'
+    loadResultText(res.content)
+    if (res.finishReason === 'length') {
+      note('回复被截断，结果可能不完整。请缩小范围后重试。', 'error')
+    }
+  } catch (err) {
+    note(err instanceof Error ? err.message : '调用 API 失败', 'error')
+  } finally {
+    busy.value = false
+    apiBusy.value = false
+  }
+}
+
+/** 回到准备步骤重新调用：清掉上一次的用量与结果 */
+function restartApi(): void {
+  apiStats.value = null
+  restart()
+}
+
+/** 卡片上的文字按钮：先说明会丢进度，再跳去设置页的 API 管理 */
+function askApiMode(): void {
+  if (!bridge?.assist?.gotoSettings) {
+    note('请在桌面应用里使用 API 模式。', 'error')
+    return
+  }
+  apiConfirmOpen.value = true
+}
+
+async function confirmGoApiSettings(): Promise<void> {
+  apiConfirmOpen.value = false
+  const api = bridge?.assist
+  if (!api?.gotoSettings) return
+  await api.gotoSettings()
+}
+
+function usageText(v: number | null | undefined): string {
+  return typeof v === 'number' ? v.toLocaleString('en-US') : '—'
+}
+
+function elapsedText(ms: number): string {
+  if (ms >= 60000) return `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒`
+  return `${(ms / 1000).toFixed(1)} 秒`
+}
+
 /* ------------------------------------------------------------ 第 1 步 */
 
 async function copyPrompt(): Promise<void> {
@@ -705,6 +841,23 @@ async function readClipboard(): Promise<void> {
       )
       return
     }
+
+    loadResultText(text)
+  } catch (err) {
+    note(err instanceof Error ? err.message : '读取剪贴板失败', 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * 把一段模型回复读成结果。
+ *
+ * 手动模式从剪贴板来、API 模式从接口返回的正文来 —— 两条路共用这一份解析、
+ * 校验与对照，行为只取决于文本本身。
+ */
+function loadResultText(text: string): void {
+  const list = activeTargets.value
 
     // 翻译：条数必须 1:1 是唯一的硬要求，不满足就整份拒绝。
     // 单文件与多文件在这里没有分岔 —— parseTranslation 自己会按分隔行切块。
@@ -788,11 +941,6 @@ async function readClipboard(): Promise<void> {
     }
     const total = results.value.reduce((n, r) => n + r.outcome.cues.length, 0)
     note(`读取成功：${results.value.length} 个文件共 ${total} 条字幕。确认后点「确认覆盖」。`, 'success')
-  } catch (err) {
-    note(err instanceof Error ? err.message : '读取剪贴板失败', 'error')
-  } finally {
-    busy.value = false
-  }
 }
 
 function confirmApply(): void {
@@ -900,6 +1048,9 @@ let offRefresh: (() => void) | undefined
 
 onMounted(async () => {
   await loadPayload()
+  void refreshApiConfig()
+  // 用户在设置页里改了 API 配置回到这个窗口：重新读一次，卡片与按钮跟着切换
+  window.addEventListener('focus', onApiWindowFocus)
   offState = bridge?.window?.onStateChange((state) => {
     isMaximized.value = state.maximized || state.fullScreen
   })
@@ -915,6 +1066,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('focus', onApiWindowFocus)
   offState?.()
   offRefresh?.()
 })
@@ -1008,9 +1160,12 @@ onBeforeUnmount(() => {
       <template v-else>
         <!-- ── 第 1 步 ── -->
         <section v-if="step === 'copy'" class="pane">
-          <h2 class="pane__title">第 1 步：准备提示词</h2>
+          <h2 class="pane__title">{{ apiOn ? (isTranslate ? '准备翻译' : '准备校对') : '第 1 步：准备提示词' }}</h2>
           <p class="pane__lead">
-            <template v-if="isTranslate">
+            <template v-if="apiOn">
+              {{ isTranslate ? '选好字幕与目标语言，点右下角「开始翻译」。' : '选好校对范围，点右下角「开始校对」。' }}
+            </template>
+            <template v-else-if="isTranslate">
               下方的提示词会把选中的字幕交给 AI 翻译，目标语言在下面选择。
               本软件只按序号收回译文，不会改动时间轴。
             </template>
@@ -1233,13 +1388,16 @@ onBeforeUnmount(() => {
 
           <div v-if="promptResult?.overLimit" class="warn">
             <Icon name="alert" :size="14" />
-            <span>
+            <span v-if="apiOn">
+              内容较长，约 {{ tokenEstimate }} 字。若服务商提示超长，请减少文件或缩小处理范围。
+            </span>
+            <span v-else>
               内容较长（约 {{ tokenEstimate }} 字）。部分 AI 助手有输入长度上限，
               若被提示过长，可改用支持长文本的助手，或减少选中的文件后重试。
             </span>
           </div>
 
-          <div class="prompt">
+          <div v-if="!apiOn" class="prompt">
             <div class="prompt__head">
               <span class="prompt__label">提示词预览</span>
               <span class="prompt__meta">{{ promptResult?.charCount ?? 0 }} 字符</span>
@@ -1292,13 +1450,17 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- ── 第 3 步 ── -->
+        <!-- ── 第 3 步（API 模式下是「查看结果」） ── -->
         <section v-else class="pane">
           <h2 class="pane__title">
-            {{ isTranslate ? '第 3 步：取回译文并载入' : '第 3 步：取回结果并覆盖' }}
+            <template v-if="apiOn">{{ isTranslate ? '翻译结果' : '校对结果' }}</template>
+            <template v-else>{{ isTranslate ? '第 3 步：取回译文并载入' : '第 3 步：取回结果并覆盖' }}</template>
           </h2>
           <p class="pane__lead">
-            <template v-if="isTranslate">
+            <template v-if="apiOn">
+              核对无误后，点右下角「{{ isTranslate ? '载入译文（可撤回）' : '确认覆盖（可撤回）' }}」。
+            </template>
+            <template v-else-if="isTranslate">
               确认已复制 AI 输出的译文，然后点击下方按钮。软件会读取剪贴板，并核对译文条数
               与字幕条数是否<strong>一一对应</strong>；对不上则整份拒绝，避免整体错位。
             </template>
@@ -1307,6 +1469,43 @@ onBeforeUnmount(() => {
               核对无误后才覆盖。
             </template>
           </p>
+
+          <!-- API 调用的用量与耗时：只显示服务商真的返回了的数字，没有的显示「—」 -->
+          <div v-if="apiOn && apiStats" class="apistat">
+            <div class="apistat__head">
+              <Icon name="zap" :size="13" />
+              <span>本次 API 调用</span>
+              <span class="spacer" />
+              <span class="apistat__model mono">{{ apiStats.model }}</span>
+            </div>
+            <div class="apistat__grid">
+              <div class="apistat__cell">
+                <span class="apistat__cap">输入 Token</span>
+                <span class="apistat__num mono">{{ usageText(apiStats.usage?.prompt) }}</span>
+              </div>
+              <div class="apistat__cell">
+                <span class="apistat__cap">缓存命中</span>
+                <span class="apistat__num mono">{{ usageText(apiStats.usage?.cacheHit) }}</span>
+              </div>
+              <div class="apistat__cell">
+                <span class="apistat__cap">缓存未命中</span>
+                <span class="apistat__num mono">{{ usageText(apiStats.usage?.cacheMiss) }}</span>
+              </div>
+              <div class="apistat__cell">
+                <span class="apistat__cap">输出 Token</span>
+                <span class="apistat__num mono">{{ usageText(apiStats.usage?.completion) }}</span>
+              </div>
+              <div class="apistat__cell">
+                <span class="apistat__cap">合计 Token</span>
+                <span class="apistat__num mono">{{ usageText(apiStats.usage?.total) }}</span>
+              </div>
+              <div class="apistat__cell">
+                <span class="apistat__cap">耗时</span>
+                <span class="apistat__num mono">{{ elapsedText(apiStats.elapsedMs) }}</span>
+              </div>
+            </div>
+            <p class="apistat__hint">用量取自服务商返回，实际扣费以账单为准。</p>
+          </div>
 
           <p v-if="scopedTargets.length > 0" class="scope">
             <Icon name="info" :size="13" />
@@ -1490,59 +1689,121 @@ onBeforeUnmount(() => {
         :size="13"
       />
       <span class="astatus__text">
-        {{ noteText || '按上方步骤操作即可。全程不会上传任何内容。' }}
+        {{ noteText || (apiOn ? '点「开始' + (isTranslate ? '翻译' : '校对') + '」后，字幕会发送给所选服务商。' : '按上方步骤操作即可。全程不会上传任何内容。') }}
       </span>
 
       <div class="pane__actions">
-        <!-- 第 1 步：唯一的出口是复制 -->
-        <button
-          v-if="step === 'copy'"
-          class="btn btn--primary"
-          type="button"
-          :disabled="busy || !canCopy"
-          @click="copyPrompt"
-        >
-          <Icon name="copy" :size="14" />
-          <span>复制提示词</span>
-        </button>
-
-        <!-- 第 2 步：可以回退，也可以声明「已复制，去取回」 -->
-        <template v-else-if="step === 'paste'">
-          <button class="btn" type="button" @click="restart">
-            <Icon name="refresh" :size="14" />
-            <span>回到上一步</span>
-          </button>
-          <button class="btn btn--primary" type="button" @click="step = 'apply'">
-            <span>我已复制结果，去取回</span>
-            <Icon name="chevron-right" :size="14" />
-          </button>
+        <!-- API 模式：第 1 步直接开始调用；结果回来后只有「重新调用」与「确认覆盖」 -->
+        <template v-if="apiOn">
+          <template v-if="step === 'copy'">
+            <button
+              class="btn btn--primary"
+              type="button"
+              :disabled="busy || !canCopy"
+              @click="runApi"
+            >
+              <Icon name="zap" :size="14" />
+              <span>{{ busy ? (isTranslate ? '正在翻译…' : '正在校对…') : isTranslate ? '开始翻译' : '开始校对' }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <button class="btn" type="button" :disabled="apiBusy" @click="restartApi">
+              <Icon name="refresh" :size="14" />
+              <span>{{ isTranslate ? '重新翻译' : '重新校对' }}</span>
+            </button>
+            <button
+              v-if="canApply"
+              class="btn btn--primary"
+              type="button"
+              @click="confirmApply"
+            >
+              <Icon name="check" :size="14" />
+              <span>{{ isTranslate ? '载入译文（可撤回）' : '确认覆盖（可撤回）' }}</span>
+            </button>
+          </template>
         </template>
 
-        <!-- 第 3 步：先读取校验，校验通过才出现「确认」 -->
+        <!-- 手动模式：原来的三步，一点没变 -->
         <template v-else>
+          <!-- 第 1 步：唯一的出口是复制 -->
           <button
-            class="btn"
-            type="button"
-            :disabled="busy || submitted"
-            @click="readClipboard"
-          >
-            <Icon name="import" :size="14" />
-            <span>
-              {{ results.length > 0 ? '重新读取剪贴板' : isTranslate ? '读取剪贴板并校验' : '读取剪贴板并应用' }}
-            </span>
-          </button>
-          <button
-            v-if="canApply"
+            v-if="step === 'copy'"
             class="btn btn--primary"
             type="button"
-            @click="confirmApply"
+            :disabled="busy || !canCopy"
+            @click="copyPrompt"
           >
-            <Icon name="check" :size="14" />
-            <span>{{ isTranslate ? '载入译文（可撤回）' : '确认覆盖（可撤回）' }}</span>
+            <Icon name="copy" :size="14" />
+            <span>复制提示词</span>
           </button>
+
+          <!-- 第 2 步：可以回退，也可以声明「已复制，去取回」 -->
+          <template v-else-if="step === 'paste'">
+            <button class="btn" type="button" @click="restart">
+              <Icon name="refresh" :size="14" />
+              <span>回到上一步</span>
+            </button>
+            <button class="btn btn--primary" type="button" @click="step = 'apply'">
+              <span>我已复制结果，去取回</span>
+              <Icon name="chevron-right" :size="14" />
+            </button>
+          </template>
+
+          <!-- 第 3 步：先读取校验，校验通过才出现「确认」 -->
+          <template v-else>
+            <button
+              class="btn"
+              type="button"
+              :disabled="busy || submitted"
+              @click="readClipboard"
+            >
+              <Icon name="import" :size="14" />
+              <span>
+                {{ results.length > 0 ? '重新读取剪贴板' : isTranslate ? '读取剪贴板并校验' : '读取剪贴板并应用' }}
+              </span>
+            </button>
+            <button
+              v-if="canApply"
+              class="btn btn--primary"
+              type="button"
+              @click="confirmApply"
+            >
+              <Icon name="check" :size="14" />
+              <span>{{ isTranslate ? '载入译文（可撤回）' : '确认覆盖（可撤回）' }}</span>
+            </button>
+          </template>
         </template>
       </div>
     </footer>
+
+    <!--
+      手动模式的常驻卡片：在底部按钮栏的下方，撑满窗口宽度。
+      没开 API 模式就一直显示；开了这一项的 API 就整块收起，只留流程本身。
+    -->
+    <div v-if="!apiOn" class="apicard">
+      <div class="apicard__main">
+        <div class="apicard__title">
+          <Icon name="zap" :size="13" />
+          <span>API 模式</span>
+        </div>
+        <p class="apicard__text">用自己的 API 密钥直接调用外部 AI 完成校对和翻译，不用复制粘贴。</p>
+        <p class="apicard__note">按服务商价目表计费，手动模式免费。</p>
+      </div>
+      <button class="link apicard__go" type="button" @click="askApiMode">改用 API 模式</button>
+    </div>
+
+    <!-- 离开前确认：本窗口关掉后进度不保存 -->
+    <div v-if="apiConfirmOpen" class="apimodal" @click.self="apiConfirmOpen = false">
+      <div class="apimodal__card" role="dialog" aria-modal="true" aria-labelledby="apimodal-title">
+        <h3 id="apimodal-title" class="apimodal__title">改用 API 模式？</h3>
+        <p class="apimodal__text">先到设置里选择服务商、填写 API 密钥并开启。</p>
+        <p class="apimodal__text apimodal__text--warn">离开后，当前进度不会保存。</p>
+        <div class="apimodal__actions">
+          <button class="btn" type="button" @click="apiConfirmOpen = false">留在这里</button>
+          <button class="btn btn--primary" type="button" @click="confirmGoApiSettings">去设置</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -2402,5 +2663,145 @@ onBeforeUnmount(() => {
 
 .astatus--error {
   color: var(--color-danger);
+}
+
+/* ---- API 模式底卡：在底部按钮栏下方，撑满窗口宽度 ---- */
+.apicard {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg-surface);
+}
+
+.apicard__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.apicard__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.apicard__text,
+.apicard__note {
+  margin: 3px 0 0;
+  font-size: var(--font-size-xs);
+  line-height: 1.55;
+  color: var(--color-text-secondary);
+}
+
+.apicard__go {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  padding-bottom: 1px;
+}
+
+/* ---- 本次调用的用量 ---- */
+.apistat {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+}
+
+.apistat__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.apistat__model {
+  font-weight: normal;
+  color: var(--color-text-secondary);
+}
+
+.apistat__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.apistat__cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.apistat__cap {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+
+.apistat__num {
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.apistat__hint {
+  margin: var(--space-2) 0 0;
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+/* ---- 离开前确认 ---- */
+.apimodal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.apimodal__card {
+  width: min(420px, 100%);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.apimodal__title {
+  margin: 0;
+  font-size: var(--font-size-base, 15px);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.apimodal__text {
+  margin: var(--space-2) 0 0;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-base);
+  color: var(--color-text-secondary);
+}
+
+.apimodal__text--warn {
+  color: var(--color-warning);
+}
+
+.apimodal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
 }
 </style>
