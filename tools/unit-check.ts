@@ -47,6 +47,7 @@ import {
   migrateSpeakerMapping,
   normalizeSpeakerIndexes,
   pruneSpeakerClusters,
+  smoothSpeakerTurns,
   buildTurnsFromSegments,
   blendCentroid,
   matchSpeaker,
@@ -1317,6 +1318,14 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     noFrag.segments.every((s) => widthUnits(s.text) >= 12),
     JSON.stringify(noFrag.segments.map((s) => [s.text, widthUnits(s.text)])),
   )
+
+  /* ---- 2026-12-17：只剩切词才能守住宽度时，允许宽出一个字 ---- */
+  {
+    const wide = breakIntoLines('一二三四五六七八九', 8, ['一二三四五'])
+    check('窄容量下宁可宽出一个字也不切进词', wide.join('|') === '一二三四五|六七八九', wide.join('|'))
+    const plainTiny = breakIntoLines('一二三四五六七八九', 8, [])
+    check('与词无关时宽度不放宽', plainTiny.every((l) => widthUnits(l) <= 8), plainTiny.join('|'))
+  }
 
   /* ---- 2026-11-13：断点模型从「加权求和」换成「约束 + 字典序 + 全局最优」 ---- */
   {
@@ -5071,6 +5080,25 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
     ).merged === 0,
     '按占比一刀切会把短会里的第二位讲话人删掉',
   )
+
+  /* ---- 2026-12-17：轮平滑（夹在同一位中间的极短孤岛并回去） ---- */
+  {
+    const island = smoothSpeakerTurns([span(0, 2, 0), span(2, 2.15, 1), span(2.15, 4, 0)])
+    check(
+      '夹在同一位中间的极短孤岛并回去',
+      island.turns.length === 1 && island.turns[0].speaker === 0 && island.turns[0].end === 4 && island.smoothed === 1,
+      JSON.stringify(island),
+    )
+    const realTurn = smoothSpeakerTurns([span(0, 2, 0), span(2, 3.5, 1), span(3.5, 5, 0)])
+    check('超过阈值的换人保留', realTurn.turns.length === 3 && realTurn.smoothed === 0)
+    const twoWay = smoothSpeakerTurns([span(0, 2, 0), span(2, 2.1, 1), span(2.1, 4, 2)])
+    check('前后不是同一位的短轮不硬并', twoWay.turns.length === 3 && twoWay.smoothed === 0)
+    const input = [span(0, 2, 0), span(2, 2.15, 1), span(2.15, 4, 0)]
+    smoothSpeakerTurns(input)
+    check('轮平滑不改原数组', input.length === 3 && input[1].speaker === 1)
+    const adj = smoothSpeakerTurns([span(0, 2, 0), span(2, 4, 0)])
+    check('相邻同人的段接成一段', adj.turns.length === 1 && adj.turns[0].end === 4)
+  }
 
   // 引擎编号不保证从 0 起：实测单人录音返回的是 1，直接拼会变成「讲话人 2」
   const renorm = normalizeSpeakerIndexes(

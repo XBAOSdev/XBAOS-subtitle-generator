@@ -41,7 +41,13 @@ import {
 } from '@/utils/segmentOps'
 import { confirmDestructive } from '@/utils/confirm'
 import { applyTermFix, collectFixTerms } from '@/utils/termFix'
-import { assignSpeakers, DIARIZE_MIN_SILENCE, DIARIZE_THRESHOLD } from '@/utils/speaker'
+import {
+  assignSpeakers,
+  DIARIZE_MIN_SILENCE,
+  DIARIZE_THRESHOLD,
+  pruneSpeakerClusters,
+  smoothSpeakerTurns,
+} from '@/utils/speaker'
 import { MAX_LANES, overflowLaneIds } from '@/utils/timelineLayout'
 import { useUiStore } from '@/stores/ui'
 import { useLogStore } from '@/stores/logs'
@@ -3260,7 +3266,14 @@ const MIME_BY_EXT: Record<string, string> = {
               threshold: DIARIZE_THRESHOLD,
               minDurationOff: DIARIZE_MIN_SILENCE,
             })
-            const assigned = assignSpeakers(baseline, diar.spans)
+            /*
+             * 和纪要侧同一条后处理：先把碎片簇并回相邻的人，再把夹在同一位
+             * 中间的极短孤岛并回去，最后才按重叠把编号贴到条目上。
+             * 不重排编号 —— 字幕的称呼按编号存，重排会让已有称呼错位。
+             */
+            const pruned = pruneSpeakerClusters(baseline, diar.spans)
+            const smoothed = smoothSpeakerTurns(pruned.turns)
+            const assigned = assignSpeakers(baseline, smoothed.turns)
             baseline = assigned.segments
             logs.push(
               'info',

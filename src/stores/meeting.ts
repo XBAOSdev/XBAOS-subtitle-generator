@@ -35,6 +35,7 @@ import {
   migrateSpeakerMapping,
   normalizeSpeakerIndexes,
   pruneSpeakerClusters,
+  smoothSpeakerTurns,
   type SpeakerClusterLike,
 } from '@/utils/speaker'
 import { encodeWav } from '@/utils/wav'
@@ -765,6 +766,18 @@ export const useMeetingStore = defineStore('meeting', () => {
    * 半秒以内的片段算不出稳定声纹（引擎会直接报错），这类段不新建簇，
    * 否则「嗯」「对」这种短句每个人都会多出一个讲话人。
    */
+  /** 在线簇上限：再多就是模型把同一个人拆碎了，宁可沿用上一段 */
+  const ONLINE_MAX_PROFILES = 10
+  /** 短于这个秒数的片段不新建簇：几句话的声纹不够稳，单开一个人只会是噪音 */
+  const ONLINE_MIN_NEW_SEC = 2
+  /** 换人迟滞：连续几段都更像新簇才换，一次更像不算 */
+  const ONLINE_SWITCH_HITS = 2
+  let pendingSpeaker = { id: -1, hits: 0 }
+
+  function resetPendingSpeaker(): void {
+    pendingSpeaker = { id: -1, hits: 0 }
+  }
+
   /** 把一条声纹落到簇上：够像就归入并微调质心，否则新建。返回簇编号 */
   function applyVector(vector: number[], seconds: number): number {
     const best = matchSpeaker(vector, profiles)
@@ -773,9 +786,21 @@ export const useMeetingStore = defineStore('meeting', () => {
       profile.centroid = blendCentroid(profile.centroid, vector, profile.hits)
       profile.hits += 1
       profile.seconds += seconds
+      if (lastSpeaker >= 0 && best !== lastSpeaker) {
+        if (pendingSpeaker.id === best) pendingSpeaker.hits += 1
+        else pendingSpeaker = { id: best, hits: 1 }
+        // 还没攒够：先沿用上一段，别让一次更像就跳过去又跳回来
+        if (pendingSpeaker.hits < ONLINE_SWITCH_HITS) return lastSpeaker
+      }
+      resetPendingSpeaker()
       return best
     }
+    // 够像的一个都没有：短片段的「新人」多半是噪音；簇到上限也不再加
+    if (profiles.length > 0 && (seconds < ONLINE_MIN_NEW_SEC || profiles.length >= ONLINE_MAX_PROFILES)) {
+      return lastSpeaker >= 0 ? lastSpeaker : 0
+    }
     profiles.push({ centroid: vector, seconds, hits: 1 })
+    resetPendingSpeaker()
     return profiles.length - 1
   }
 
@@ -978,6 +1003,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     // 新的一场录音：讲话人簇从头开始
     profiles = []
     lastSpeaker = -1
+    resetPendingSpeaker()
     noiseFloor = 0.004
     chunkBuf = new Float32Array(TARGET_RATE * 30)
     elapsed.value = 0
@@ -1422,9 +1448,11 @@ export const useMeetingStore = defineStore('meeting', () => {
       if (!result.ok || !result.spans?.length) {
         return { ok: false, speakers: 0, message: '这段音频里没有可分辨的人声' }
       }
-      const assigned = assignSpeakers(d.segments, result.spans)
+      // 先做轮平滑：夹在同一位中间的极短孤岛并回去，再按重叠贴编号
+      const smoothed = smoothSpeakerTurns(result.spans)
+      const assigned = assignSpeakers(d.segments, smoothed.turns)
       // 碎片簇先并回相邻的主簇，再压成 0..n-1：咳嗽、呼吸不该算成一个讲话人
-      const pruned = pruneSpeakerClusters(assigned.segments, result.spans)
+      const pruned = pruneSpeakerClusters(assigned.segments, smoothed.turns)
       const normalized = normalizeSpeakerIndexes(pruned.segments, pruned.turns)
       d.speakerTurns = normalized.turns
       d.segments = normalized.segments

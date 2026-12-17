@@ -375,6 +375,22 @@ function atomChars(atom: Atom): number {
 }
 
 /**
+ * 折行可以比容量宽出多少（内部单位，2 = 一个汉字宽）。
+ *
+ * 规格里的「每行最多 N 字」是目标不是铁律：只剩切进词里才能守住宽度时，
+ * 多出一个字远比一个被劈开的词好读。只在严格宽度下解出来的排法确实切了词
+ * 才会启用，放宽后再排一次，仍切词就退回原解。
+ */
+const OVERFLOW_TOLERANCE = 2
+
+function cutHitsWord(lines: { start: number; end: number }[], mask: CutMask): boolean {
+  for (let k = 0; k < lines.length - 1; k += 1) {
+    if (mask.inWord.has(lines[k].end)) return true
+  }
+  return false
+}
+
+/**
  * 把一段原子切成分行，返回每行覆盖的原子区间 `[start, end)`。
  *
  * 动态规划求整段最优：`cost[l][i]` 是「用 l 行排完前 i 个原子」的最小代价
@@ -397,13 +413,25 @@ function layoutLines(
   words: Set<string> | null,
   pauses?: number[],
 ): { start: number; end: number }[] {
+  const mask = words && words.size > 0 ? analyzeCuts(atoms, words) : null
+  const strict = solveLayout(atoms, capacity, mask, pauses)
+  if (!mask || !cutHitsWord(strict, mask)) return strict
+  const relaxed = solveLayout(atoms, capacity + OVERFLOW_TOLERANCE, mask, pauses)
+  return cutHitsWord(relaxed, mask) ? strict : relaxed
+}
+
+function solveLayout(
+  atoms: Atom[],
+  capacity: number,
+  mask: CutMask | null,
+  pauses?: number[],
+): { start: number; end: number }[] {
   const n = atoms.length
   if (n === 0) return []
 
   const prefix: number[] = [0]
   for (const atom of atoms) prefix.push(prefix[prefix.length - 1] + atom.width)
   const total = prefix[n]
-  const mask = words && words.size > 0 ? analyzeCuts(atoms, words) : null
 
   const maxLines = Math.ceil(total / capacity) + 1
   const cost: (number[] | null)[][] = Array.from({ length: maxLines + 1 }, () =>

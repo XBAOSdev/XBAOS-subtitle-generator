@@ -204,6 +204,49 @@ export function pruneSpeakerClusters<T extends { start: number; end: number; spe
 }
 
 /**
+ * 轮平滑：把夹在两位同一位讲话人中间的极短「孤岛」并回去。
+ *
+ * 离线分离在换气、咳嗽、笑声上常给出一段零点几秒的别人，落到时间轴上就是
+ * 一瞬的换人，字幕归属跟着跳一次，看起来像分错了人。小于 minTurnSec 的轮
+ * 若前后是同一位，就直接并回那一位；相邻同人的段再顺手接成一段。
+ *
+ * 纯函数，不改原数组；只改已有轮编号，不产生新编号 —— 字幕的称呼按编号存，
+ * 重排会让用户改过的名字错位。
+ */
+export function smoothSpeakerTurns(
+  turns: DiarizationSpan[],
+  opts: { minTurnSec?: number } = {},
+): { turns: DiarizationSpan[]; smoothed: number } {
+  const minTurnSec = opts.minTurnSec ?? 0.3
+  const sorted = turns
+    .filter((t) => t.end > t.start)
+    .map((t) => ({ ...t }))
+    .sort((a, b) => a.start - b.start)
+  let smoothed = 0
+  let changed = true
+  while (changed) {
+    changed = false
+    for (let i = 1; i < sorted.length - 1; i += 1) {
+      const cur = sorted[i]
+      const prev = sorted[i - 1]
+      const next = sorted[i + 1]
+      if (prev.speaker !== next.speaker || cur.speaker === prev.speaker) continue
+      if (cur.end - cur.start >= minTurnSec) continue
+      cur.speaker = prev.speaker
+      smoothed += 1
+      changed = true
+    }
+  }
+  const merged: DiarizationSpan[] = []
+  for (const t of sorted) {
+    const last = merged[merged.length - 1]
+    if (last && last.speaker === t.speaker) last.end = Math.max(last.end, t.end)
+    else merged.push({ ...t })
+  }
+  return { turns: merged, smoothed }
+}
+
+/**
  * 由段落标签整理出「谁在什么时间说话」的区间。
  *
  * 在线打标签时只有段落、没有 turns；列表页要显示人数、导出与播放要靠它做
