@@ -2528,9 +2528,16 @@ function registerIpc() {
    * 「谁在什么时候说话」，所以两套模型都能配。
    */
   ipcMain.handle('engine:diarize', async (_event, opts = {}) => {
+    // 传 audios 就一次对多份音频做同一次聚类（整个项目的讲话人）；只传 audio 是单份的老用法
+    const audios = Array.isArray(opts.audios)
+      ? opts.audios.filter((p) => typeof p === 'string' && p.length > 0)
+      : []
     const audio = typeof opts.audio === 'string' ? opts.audio : ''
-    if (!audio) throw new Error('没有指定音频文件')
-    if (!existsSync(audio)) throw new Error(`音频文件不存在：${audio}`)
+    const list = audios.length > 0 ? audios : audio ? [audio] : []
+    if (list.length === 0) throw new Error('没有指定音频文件')
+    for (const p of list) {
+      if (!existsSync(p)) throw new Error(`音频文件不存在：${p}`)
+    }
 
     const dir = diarizationModelDir({
       isPackaged: app.isPackaged,
@@ -2558,7 +2565,8 @@ function registerIpc() {
     try {
       const done = await client.diarize(
         {
-          audio,
+          audio: list.length === 1 ? list[0] : undefined,
+          audios: list,
           segModel,
           embedModel,
           numSpeakers: opts.numSpeakers,
@@ -2568,7 +2576,7 @@ function registerIpc() {
         },
         (msg) => {
           if (msg.type === 'speaker') {
-            spans.push({ start: msg.start, end: msg.end, speaker: msg.speaker })
+            spans.push({ start: msg.start, end: msg.end, speaker: msg.speaker, audio: msg.audio ?? 0 })
           } else if (msg.type === 'progress') {
             send('engine:diarize-progress', { taskId: opts.taskId ?? null, percent: msg.percent })
           }

@@ -165,13 +165,20 @@ export interface DiarizationSpan {
   end: number
   /** 聚类编号，0 起。编号本身没有语义，同号即同一个人 */
   speaker: number
+  /** 多份音频一起分离时是第几份（按 audios 的顺序）；单份恒为 0。时间已换算成本地时间 */
+  audio?: number
 }
 
 /** `engine:diarize` 的入参 */
 export interface DiarizeOptions {
   taskId?: string
-  /** 音频文件绝对路径 */
-  audio: string
+  /** 音频文件绝对路径（单份） */
+  audio?: string
+  /**
+   * 多份音频一起分离：按顺序解码后首尾相接，只做一次聚类，编号是整个项目共用的。
+   * 返回的 spans 带 audio（第几份）与本地时间。给了它就忽略 audio。
+   */
+  audios?: string[]
   /**
    * 已知的说话人数。>0 时直接按它聚类，比让阈值猜更稳；
    * 不传或 0 表示自动判断。

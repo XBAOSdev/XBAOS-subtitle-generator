@@ -402,18 +402,31 @@ const apiBusy = ref(false)
 const apiMessage = ref('')
 const apiMessageKind = ref<'info' | 'success' | 'error'>('info')
 
-/** 模型下拉当前可选项：取回的真实列表优先，没有就用预设里的常见模型 */
+/**
+ * 模型下拉的可选项：取回的真实列表优先，没有就用预设里的常见模型。
+ * 已保存的模型即使不在任何一份列表里也要补进第一项 —— 否则保存后 select 找不到
+ * 对应项会显示成空白，看起来像「改了没生效」。
+ */
 const apiModelChoices = computed(() => {
-  if (apiModelOptions.value.length > 0) return apiModelOptions.value
-  return providerById(apiProvider.value)?.models ?? []
+  const list =
+    apiModelOptions.value.length > 0
+      ? [...apiModelOptions.value]
+      : [...(providerById(apiProvider.value)?.models ?? [])]
+  const current = apiModel.value.trim()
+  if (current && list.length > 0 && !list.includes(current)) list.unshift(current)
+  return list
 })
+
+/** 上一次主进程确认过的开关状态：判断这次点击是在开还是在关 */
+const apiSavedEnabled = ref({ review: false, translate: false })
 
 function applyApiConfig(config: AiApiConfig): void {
   apiConfigured.value = true
   apiEnabledReview.value = config.enabled.review
   apiEnabledTranslate.value = config.enabled.translate
+  apiSavedEnabled.value = { review: config.enabled.review, translate: config.enabled.translate }
   apiProvider.value = config.provider || providerIdOf(config.baseUrl)
-  apiModelOptions.value = []
+  // 取回来的模型列表不清：它属于当前服务商，保存后还要能选中刚挑的那一项
   apiBaseUrl.value = config.baseUrl
   apiModel.value = config.model
   apiHasKey.value = config.hasKey
@@ -449,12 +462,16 @@ async function saveApi(patch: AiApiConfigPatch): Promise<boolean> {
   apiBusy.value = true
   try {
     const res = await apiBridge.saveConfig(patch)
-    applyApiConfig(res.config)
     if (!res.ok) {
+      // 只把两个开关拨回主进程确认过的状态；用户刚填的地址、模型、密钥留着，
+      // 别因为一次保存失败就把整张表单清回旧值
+      apiEnabledReview.value = res.config.enabled.review
+      apiEnabledTranslate.value = res.config.enabled.translate
       apiSay(res.message, 'error')
       ui.notify('error', 'API 设置未保存', res.message)
       return false
     }
+    applyApiConfig(res.config)
     return true
   } catch (err) {
     const msg = err instanceof Error ? err.message : '保存失败'
@@ -527,20 +544,20 @@ function apiEnableSummary(): string {
 }
 
 async function onApiToggle(): Promise<void> {
-  const ok = await saveApi({
-    ...pendingFields(),
-    enabled: { review: apiEnabledReview.value, translate: apiEnabledTranslate.value },
-  })
+  const enabled = { review: apiEnabledReview.value, translate: apiEnabledTranslate.value }
+  const saved = apiSavedEnabled.value
+  // 打开某一项：把还没点保存的地址、模型、密钥一起带上（填完密钥直接勾选也成立）。
+  // 只是关闭时只提交开关 —— 表单里没填完的地址或空模型不该拦住「停用」。
+  const turningOn = (enabled.review && !saved.review) || (enabled.translate && !saved.translate)
+  const ok = await saveApi(turningOn ? { ...pendingFields(), enabled } : { enabled })
   if (ok) apiSay(apiEnableSummary(), 'success')
 }
 
 async function onApiAll(on: boolean): Promise<void> {
   apiEnabledReview.value = on
   apiEnabledTranslate.value = on
-  const ok = await saveApi({
-    ...pendingFields(),
-    enabled: { review: on, translate: on },
-  })
+  const enabled = { review: on, translate: on }
+  const ok = await saveApi(on ? { ...pendingFields(), enabled } : { enabled })
   if (ok) {
     apiSay(apiEnableSummary(), 'success')
   }

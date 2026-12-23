@@ -830,25 +830,53 @@ void cmdDiarize(const mj::Value &req, int64_t id) {
         return;
     }
 
-    const std::string audio_path = req.str("audio");
-    if (audio_path.empty()) {
-        fail("没有指定音频文件");
-        return;
+    // audios：一次对多份音频做同一次聚类（整个项目的讲话人一起分）。
+    // 每份解成 16k 单声道后首尾相接成一条，记下各自的起点；结果按起点换算回
+    // 「第几份 + 这份里的本地时间」。只传 audio 的老调用方照旧。
+    std::vector<std::string> audio_paths;
+    if (const mj::Value *audios = req.find("audios")) {
+        if (audios->isArray()) {
+            for (const auto &item : audios->a) {
+                if (item.type == mj::Value::STR && !item.s.empty()) audio_paths.push_back(item.s);
+            }
+        }
+    }
+    if (audio_paths.empty()) {
+        const std::string audio_path = req.str("audio");
+        if (audio_path.empty()) {
+            fail("没有指定音频文件");
+            return;
+        }
+        audio_paths.push_back(audio_path);
     }
 
     AudioData audio;
     std::string err;
     const auto t0 = std::chrono::steady_clock::now();
-    if (!loadAudio16k(audio_path, audio, err)) {
-        fail("无法读取音频：" + err);
-        return;
+    std::vector<double> offsets;  // 每份在拼接后的起点（秒）
+    std::vector<double> partDur;  // 每份的时长（秒）
+    double acc = 0;
+    for (const auto &p : audio_paths) {
+        AudioData part;
+        if (!loadAudio16k(p, part, err)) {
+            fail("无法读取音频：" + err);
+            return;
+        }
+        if (part.samples.empty()) {
+            fail("音频是空的");
+            return;
+        }
+        offsets.push_back(acc);
+        partDur.push_back((double)part.samples.size() / 16000.0);
+        audio.samples.insert(audio.samples.end(), part.samples.begin(), part.samples.end());
+        acc += partDur.back();
     }
     if (audio.samples.empty()) {
         fail("音频是空的");
         return;
     }
 
-    const double duration = (double)audio.samples.size() / 16000.0;
+    const double duration = acc;
 
     SherpaOnnxOfflineSpeakerDiarizationConfig cfg;
     std::memset(&cfg, 0, sizeof(cfg));
@@ -909,16 +937,25 @@ void cmdDiarize(const mj::Value &req, int64_t id) {
         SherpaOnnxOfflineSpeakerDiarizationResultSortByStartTime(res);
 
     for (int32_t i = 0; i < num_segments; ++i) {
-        mj::Writer w;
-        w.beginObject();
-        if (id >= 0) w.key("id").value(id);
-        w.key("type").value("speaker");
-        w.key("i").value((int64_t)i);
-        w.key("start").value((double)segs[i].start);
-        w.key("end").value((double)segs[i].end);
-        w.key("speaker").value((int64_t)segs[i].speaker);
-        w.endObject();
-        emit(w.take());
+        const double gs = segs[i].start;
+        const double ge = segs[i].end;
+        // 按各自起点换算回本地时间；跨了文件边界的段按边界拆开，本地时间各自裁剪
+        for (size_t k = 0; k < offsets.size(); ++k) {
+            const double ls = std::max(0.0, gs - offsets[k]);
+            const double le = std::min(partDur[k], ge - offsets[k]);
+            if (le <= ls && offsets.size() > 1) continue;
+            mj::Writer w;
+            w.beginObject();
+            if (id >= 0) w.key("id").value(id);
+            w.key("type").value("speaker");
+            w.key("i").value((int64_t)i);
+            w.key("audio").value((int64_t)k);
+            w.key("start").value(ls);
+            w.key("end").value(std::max(ls, le));
+            w.key("speaker").value((int64_t)segs[i].speaker);
+            w.endObject();
+            emit(w.take());
+        }
     }
 
     const double elapsed =

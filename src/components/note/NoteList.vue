@@ -80,10 +80,19 @@ function onRowClick(event: MouseEvent, row: MeetingSummary): void {
   openRow(row)
 }
 
-/** 复选框：Shift 连选，其余切换这一条 */
+/**
+ * 复选框：Shift 连选，其余切换这一条。
+ *
+ * 不能在 click 里 preventDefault：浏览器回滚原生勾选比 Vue 的微任务刷新晚，
+ * 会把刚更新的勾选状态盖回旧值，状态变了勾却不显示。让它照常勾选，事件结束
+ * 后按最终选中状态把 DOM 对齐一次。
+ */
 function onCheckClick(event: MouseEvent, row: MeetingSummary): void {
-  event.preventDefault()
   meeting.selectRow(row.id, event.shiftKey ? 'range' : 'toggle')
+  const input = event.target as HTMLInputElement | null
+  void nextTick(() => {
+    if (input) input.checked = meeting.selectedIds.includes(row.id)
+  })
 }
 
 async function startRename(id: string): Promise<void> {

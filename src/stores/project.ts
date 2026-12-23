@@ -9,7 +9,7 @@ import type {
   SegmentIssue,
   SubtitleSegment,
 } from '@/types'
-import type { EngineSegment } from '@/types/engine'
+import type { DiarizationSpan, EngineSegment } from '@/types/engine'
 import { makeAudioFile, mockFiles } from '@/mock/mockData'
 import { extOf, isSupported, unsupportedReason, isSubtitleExt } from '@/utils/formats'
 import { parseSubtitle } from '@/utils/subtitleParse'
@@ -1167,9 +1167,42 @@ export const useProjectStore = defineStore('project', () => {
     const ui = useUiStore()
     // 范围外的条数要在写回**之前**算：commit 的回调是同步执行的，写完再数就变了
     const rest = scope ? file.segments.length - scope.length : 0
+
+    /*
+     * 讲话人不由 AI 决定：模型只改文字，谁在说由原条目按时间重叠带过来。
+     * 整份重建 / 分段替换都会生成新条目，不显式带上 speaker 就等于把识别好的
+     * 讲话人全部抹掉 —— 这是换条目的代价，不是 AI 的输出。
+     */
+    const pool = scope
+      ? file.segments.filter((s) => scope.includes(s.id))
+      : file.segments
+    const speakerOfCue = (cue: ParsedCue): number | undefined => {
+      let best: SubtitleSegment | null = null
+      let bestScore = -Infinity
+      for (const s of pool) {
+        const overlap = Math.min(cue.end, s.end) - Math.max(cue.start, s.start)
+        if (overlap > bestScore) {
+          bestScore = overlap
+          best = s
+        }
+      }
+      if (best && bestScore > 0) return typeof best.speaker === 'number' ? best.speaker : undefined
+      // 模型把时间码整体挪走的情况：取中心点最近的原条目
+      const mid = (cue.start + cue.end) / 2
+      let near: SubtitleSegment | null = null
+      let bestDist = Infinity
+      for (const s of pool) {
+        const d = Math.abs((s.start + s.end) / 2 - mid)
+        if (d < bestDist) {
+          bestDist = d
+          near = s
+        }
+      }
+      return near && typeof near.speaker === 'number' ? near.speaker : undefined
+    }
     const next = scope
-      ? mergeCuesIntoSelection(file.segments, cues, scope)
-      : cuesToSegments(cues, file.segments)
+      ? mergeCuesIntoSelection(file.segments, cues, scope, cues.map(speakerOfCue))
+      : cuesToSegments(cues, file.segments, cues.map(speakerOfCue))
 
     history.commit(file.id, file.segments, 'AI 校对', () => {
       file.segments = next
@@ -3409,84 +3442,67 @@ const MIME_BY_EXT: Record<string, string> = {
         }
       }
 
-      /*
-       * ---- 合并模式：讲话人分离放到最后，统一跑 ----
-       *
-       * 一条时间轴上只能有一套编号。逐文件各跑各的，A 的 0 号与 B 的 0 号
-       * 拼到一起就成了「同一个人」—— 两段不同人说话共用一个称呼，改名字
-       * 还会一起改。所以这里按队列顺序依次分离，每个文件的编号**接着往下排**
-       * （前一个文件占了 0..n-1，后一个从 n 起），不做任何按编号的强行绑定。
-       */
       if (isMerge.value && settings.speakerDiarization && !cancelRequested) {
-        const targets = queue.filter((f) => canDiarize(f) && f.segments.length > 0)
         /*
-         * 每份的讲话人编号**都从 0 起**，不接着上一份往下排。
+         * ---- 合并模式：整个项目一次分离 ----
          *
-         * 编号是子项目本地的（`.xbsgp` 里两个子项目都有 0 号是正常的）。
-         * 曾经为了「合并成一条时间轴时不撞号」加过一个 `nextIndex` 偏移，
-         * 那与「编号本地」自相矛盾，也和白送的猜错绑在一起；跨子项目
-         * 「谁是谁」交给对应关系表 —— 它只按**用户起的名字**推断，
-         * 不按编号推断，所以两段都有「讲话人 1」不会误绑。
+         * 一批文件识别完就是一个项目，讲话人是「这个项目里有谁」：把各子项目的
+         * 音频接在一起只做一次聚类，编号全项目共用。逐文件各分各的会把同一个人
+         * 在别的文件里叫成另一个人（A 的 0 号与 B 的 0 号不是一回事）。
+         * 引擎按 audios 的顺序返回每段属于第几份与本地时间，这里再逐份平滑、贴编号。
          */
-        for (const [i, file] of targets.entries()) {
-          const owner = `diarize:${file.id}`
-          logs.push('info', `分析讲话人（${i + 1}/${targets.length}）：${file.name}`)
+        const targets = queue.filter((f) => canDiarize(f) && f.segments.length > 0)
+        if (targets.length > 0) {
+          const owner = 'diarize:project'
+          logs.push('info', `分析讲话人（整个项目，${targets.length} 个子项目）`)
           ui.beginTask(owner, '分析讲话人')
           progressStage.value = 'diarize'
-          progressLabel.value = `正在处理 ${file.name}`
-          const offProgress = window.xbaos?.engine.onDiarizeProgress?.(
-            ({ taskId, percent }) => {
-              if (taskId && taskId !== owner) return
-              ui.updateTask(owner, percent, '分析讲话人')
-              // 这一段是所有分离合成的，按「第几份 + 这一份的百分比」折算
-              const share =
-                (diarizeBase + ((i + percent / 100) / targets.length) * diarizeUnits) / totalUnits
-              progress.value = Math.max(progress.value, Math.min(99, Math.round(share * 100)))
-            },
-          )
+          progressLabel.value = `正在分析整个项目的讲话人（${targets.length} 个子项目）`
+          const offProgress = window.xbaos?.engine.onDiarizeProgress?.(({ taskId, percent }) => {
+            if (taskId && taskId !== owner) return
+            ui.updateTask(owner, percent, '分析讲话人')
+            const share = (diarizeBase + (percent / 100) * diarizeUnits) / totalUnits
+            progress.value = Math.max(progress.value, Math.min(99, Math.round(share * 100)))
+          })
           try {
             const diar = await engine.diarize({
               taskId: owner,
-              audio: file.path,
+              audios: targets.map((f) => f.path),
               numSpeakers: settings.speakerCount > 0 ? settings.speakerCount : undefined,
               threads,
-              /*
-               * 阈值从引擎默认的 0.5 提到 0.7。
-               *
-               * 0.5 在真实录音上明显偏松：同一个人因为音量与语速的变化被拆成
-               * 好几个簇，半小时的单人录音能分出几十位「讲话人」。
-               * 这里只调阈值，不做簇合并 —— 字幕的称呼按编号存在 speakers.ts，
-               * 重排编号会让已有称呼错位。
-               */
               threshold: DIARIZE_THRESHOLD,
               minDurationOff: DIARIZE_MIN_SILENCE,
             })
-            const assigned = assignSpeakers(file.segments, diar.spans)
-            file.segments = assigned.segments
-            logs.push(
-              'info',
-              `${file.name}：${assigned.speakers} 位讲话人，${assigned.tagged} 条已标注`,
-            )
-            if (assigned.speakers > 1) {
-              ui.notify(
-                'info',
-                '讲话人分析完成',
-                `${file.name}：${assigned.speakers} 位讲话人，${assigned.tagged} 条已标注`,
-              )
+            const byAudio = new Map<number, DiarizationSpan[]>()
+            for (const span of diar.spans) {
+              const list = byAudio.get(span.audio ?? 0)
+              const item = { start: span.start, end: span.end, speaker: span.speaker }
+              if (list) list.push(item)
+              else byAudio.set(span.audio ?? 0, [item])
             }
+            let tagged = 0
+            for (const [i, file] of targets.entries()) {
+              const smoothed = smoothSpeakerTurns(byAudio.get(i) ?? [])
+              const assigned = assignSpeakers(file.segments, smoothed.turns)
+              file.segments = assigned.segments
+              tagged += assigned.tagged
+              logs.push('info', `${file.name}：${assigned.speakers} 位讲话人，${assigned.tagged} 条已标注`)
+            }
+            logs.push('info', `整个项目共 ${diar.speakers} 位讲话人，${tagged} 条已标注`)
+            ui.notify('info', '讲话人分析完成', `共 ${diar.speakers} 位讲话人，${tagged} 条已标注`)
           } catch (err) {
             const reason = err instanceof Error ? err.message : String(err)
-            logs.push('error', `分析讲话人失败（${file.name}）：${reason}`)
-            ui.notify('warning', '讲话人分析未完成', `${file.name}：${reason}`)
+            logs.push('error', `分析讲话人失败：${reason}`)
+            ui.notify('warning', '讲话人分析未完成', reason)
           } finally {
             offProgress?.()
             ui.endTask(owner)
           }
+          progress.value = Math.max(
+            progress.value,
+            Math.min(99, Math.round(((diarizeBase + diarizeUnits) / totalUnits) * 100)),
+          )
         }
-        progress.value = Math.max(
-          progress.value,
-          Math.min(99, Math.round(((diarizeBase + diarizeUnits) / totalUnits) * 100)),
-        )
       }
 
       // 每段音频都跑完了才拼合并产物：偏移量依赖各段的真实时长，而这些

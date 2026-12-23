@@ -7782,5 +7782,47 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
   )
 }
 
+/* ---- 2026-12-17：AI 校对保留讲话人 ---- */
+{
+  const labeled = parseModelOutput(
+    '1\n00:00:00,000 --> 00:00:02,000\n陈老师：第一句\n\n2\n00:00:02,000 --> 00:00:04,000\n刘老师：第二句',
+    10,
+    ['陈老师', '刘老师'],
+  )
+  check(
+    '认识的「称呼：」从正文里剥掉并记下称呼',
+    labeled.cues.length === 2 &&
+      labeled.cues[0].text === '第一句' &&
+      labeled.cues[0].speakerName === '陈老师' &&
+      labeled.cues[1].text === '第二句',
+    JSON.stringify(labeled.cues),
+  )
+  const unknown = parseModelOutput('1\n00:00:00,000 --> 00:00:02,000\n他说：你好', 10, ['陈老师'])
+  check('不认识的冒号前缀不当讲话人标注', unknown.cues[0]?.text === '他说：你好' && !unknown.cues[0]?.speakerName, JSON.stringify(unknown.cues))
+
+  const prev = [
+    { id: 's1', start: 0, end: 2, text: '第一句', speaker: 0 },
+    { id: 's2', start: 2, end: 4, text: '第二句', speaker: 1 },
+  ]
+  const whole = cuesToSegments(labeled.cues, prev, [0, 1])
+  check('整份重建带上原讲话人编号', whole[0].speaker === 0 && whole[1].speaker === 1, JSON.stringify(whole.map((s) => s.speaker)))
+
+  const partial = mergeCuesIntoSelection(
+    [...prev, { id: 's3', start: 4, end: 6, text: '第三条', speaker: 2 }],
+    [{ start: 0, end: 2, text: '改后的第一句' }, { start: 2, end: 4, text: '改后的第二句' }],
+    ['s1', 's2'],
+    [0, 1],
+  )
+  const third = partial.find((s) => s.id === 's3')
+  check(
+    '分段替换也带讲话人，范围外的条目不动',
+    partial.find((s) => s.start === 0)?.speaker === 0 &&
+      partial.find((s) => s.start === 2)?.speaker === 1 &&
+      third?.speaker === 2 &&
+      third?.text === '第三条',
+    JSON.stringify(partial.map((s) => [s.start, s.speaker, s.text])),
+  )
+}
+
 console.log(`\n通过 ${pass}，失败 ${fail}`)
 process.exit(fail > 0 ? 1 : 0)

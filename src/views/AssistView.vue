@@ -15,6 +15,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
+import { useSpeakerStore } from '@/stores/speakers'
 import { useNativeChrome } from '@/composables/useNativeChrome'
 import type {
   AiApiConfig,
@@ -49,6 +50,7 @@ type Step = 'copy' | 'paste' | 'apply'
 
 /* 主题（store 初始化时会应用 data-theme）+ AI 相关偏好，两者都在本窗口直接用 */
 const settings = useSettingsStore()
+const speakerStore = useSpeakerStore()
 
 const bridge = window.xbaos
 const params = new URLSearchParams(window.location.search)
@@ -438,6 +440,17 @@ function collectTerms(list: AssistReviewTarget[]): string[] {
   return out
 }
 
+/** 这一次发出去的条目里出现过的讲话人称呼（解析回复时用来辨认「称呼：」前缀） */
+function speakerLabelsOf(t: AssistReviewTarget): string[] {
+  const names = new Set<string>()
+  for (const seg of pickedOf(t)) {
+    if (typeof seg.speaker === 'number') {
+      names.add(speakerStore.nameOf(seg.originFileId ?? t.fileId, seg.speaker))
+    }
+  }
+  return [...names]
+}
+
 const promptResult = computed(() => {
   const p = payload.value
   if (!p) return null
@@ -452,6 +465,11 @@ const promptResult = computed(() => {
     // 只发所选范围内的条目 —— 这是「分批校对」能成立的前提：
     // 提示词里没有的条目，AI 也不可能返回，取回时自然只覆盖这一段
     segments: pickedOf(t),
+    // 讲话人：有标注的条目在正文前加「称呼：」，模型只负责原样保留
+    speakerNameOf: (seg: SubtitleSegment): string =>
+      typeof seg.speaker === 'number'
+        ? speakerStore.nameOf(seg.originFileId ?? t.fileId, seg.speaker)
+        : '',
   }))
 
   if (isTranslate.value) {
@@ -891,7 +909,7 @@ function loadResultText(text: string): void {
     }
 
     if (list.length === 1) {
-      const outcome = parseModelOutput(text, list[0].durationSec)
+      const outcome = parseModelOutput(text, list[0].durationSec, speakerLabelsOf(list[0]))
       results.value = [
         { fileId: list[0].fileId, fileName: list[0].fileName, outcome, lines: [], summary: null },
       ]
@@ -910,7 +928,7 @@ function loadResultText(text: string): void {
     // 模型常把输出开头的【文件 1/N】当成"标题"吞掉，第一个文件的正文就孤零零地
     // 落在第一个分隔行前面。少一块、而前面那段确实解析得出字幕 —— 那就是它，补到队首。
     if (blocks.length === list.length - 1 && split.leading.trim() !== '') {
-      const lead = parseModelOutput(split.leading, list[0].durationSec)
+      const lead = parseModelOutput(split.leading, list[0].durationSec, speakerLabelsOf(list[0]))
       if (lead.cues.length > 0) {
         blocks = [{ index: 1, name: list[0].fileName, text: split.leading }, ...blocks]
       }
@@ -924,7 +942,7 @@ function loadResultText(text: string): void {
     }
 
     results.value = blocks.map((block, i) => {
-      const outcome = parseModelOutput(block.text, list[i].durationSec)
+      const outcome = parseModelOutput(block.text, list[i].durationSec, speakerLabelsOf(list[i]))
       return {
         fileId: list[i].fileId,
         fileName: list[i].fileName,
@@ -1397,7 +1415,8 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <div v-if="!apiOn" class="prompt">
+          <!-- 提示词预览：手动与 API 模式都显示；API 模式只是把「复制粘贴」换成了直接发送 -->
+          <div class="prompt">
             <div class="prompt__head">
               <span class="prompt__label">提示词预览</span>
               <span class="prompt__meta">{{ promptResult?.charCount ?? 0 }} 字符</span>

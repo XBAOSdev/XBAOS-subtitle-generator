@@ -19,6 +19,8 @@ export interface ParsedCue {
   /** 单位秒 */
   end: number
   text: string
+  /** 回复里带的讲话人称呼（正文前面的「称呼：」），已从 text 里剥掉 */
+  speakerName?: string
 }
 
 export interface ParseOutcome {
@@ -164,7 +166,7 @@ function repairCues(cues: ParsedCue[], durationSec: number): CueRepair {
       badRange += 1
     }
 
-    return start === cue.start && end === cue.end ? cue : { start, end, text: cue.text }
+    return start === cue.start && end === cue.end ? cue : { ...cue, start, end }
   })
 
   return { cues: out, badRange, negative }
@@ -176,7 +178,11 @@ function repairCues(cues: ParsedCue[], durationSec: number): CueRepair {
  * @param raw 剪贴板里的原始文本
  * @param durationSec 原片时长（秒），用来判断时间码有没有跑飞
  */
-export function parseModelOutput(raw: string, durationSec: number): ParseOutcome {
+export function parseModelOutput(
+  raw: string,
+  durationSec: number,
+  knownSpeakers?: readonly string[],
+): ParseOutcome {
   const warnings: string[] = []
   const clean = stripNoise(raw)
 
@@ -185,6 +191,19 @@ export function parseModelOutput(raw: string, durationSec: number): ParseOutcome
   }
 
   const cues = parseCues(clean)
+
+  // 讲话人标注：只有认识这个名字才当作标注剥掉，避免把正文里的「他说：…」误切
+  if (knownSpeakers && knownSpeakers.length > 0) {
+    const names = new Set(knownSpeakers)
+    for (const cue of cues) {
+      const m = cue.text.match(/^([^\n：:]{1,32})[：:]\s*([\s\S]+)$/)
+      if (!m) continue
+      const label = m[1].trim()
+      if (!names.has(label)) continue
+      cue.speakerName = label
+      cue.text = m[2].trim()
+    }
+  }
   if (cues.length === 0) {
     return {
       cues: [],
@@ -225,20 +244,29 @@ export function parseModelOutput(raw: string, durationSec: number): ParseOutcome
  * （哪些被改了，确认面板里已经逐条列过）。
  * `issues` 一并清空 —— 旧条目的校验结论是针对旧文本的，留着会误导。
  */
+/**
+ * @param speakers 与 cues 一一对应的讲话人编号（局部编号）。AI 不负责定这个人是谁：
+ *   编号由调用方按时间重叠从原条目上取回来，这里只负责把它带到新条目上。
+ */
 export function cuesToSegments(
   cues: ParsedCue[],
   prev: SubtitleSegment[],
+  speakers?: (number | undefined)[],
 ): SubtitleSegment[] {
-  return cues.map((cue, i) => ({
-    id: prev[i]?.id ?? uid('seg'),
-    start: Number(cue.start.toFixed(3)),
-    end: Number(cue.end.toFixed(3)),
-    // 从网页复制的文本常带零宽字符：入库前清掉，否则界面上是一条「看不见内容、
-    // 也不符合空条目判据」的字幕，后续所有判空都拿它没辙
-    text: stripInvisible(cue.text).trim(),
-    origin: stripInvisible(cue.text).trim(),
-    issues: [],
-  }))
+  return cues.map((cue, i) => {
+    const speaker = speakers?.[i]
+    return {
+      id: prev[i]?.id ?? uid('seg'),
+      start: Number(cue.start.toFixed(3)),
+      end: Number(cue.end.toFixed(3)),
+      // 从网页复制的文本常带零宽字符：入库前清掉，否则界面上是一条「看不见内容、
+      // 也不符合空条目判据」的字幕，后续所有判空都拿它没辙
+      text: stripInvisible(cue.text).trim(),
+      origin: stripInvisible(cue.text).trim(),
+      issues: [],
+      ...(typeof speaker === 'number' ? { speaker } : {}),
+    }
+  })
 }
 
 /**
@@ -256,6 +284,7 @@ export function mergeCuesIntoSelection(
   segments: SubtitleSegment[],
   cues: ParsedCue[],
   ids: string[],
+  speakers?: (number | undefined)[],
 ): SubtitleSegment[] {
   const replaced = new Set(ids)
   const picked = segments.filter((s) => replaced.has(s.id))
@@ -265,14 +294,18 @@ export function mergeCuesIntoSelection(
   // 条数没变时沿用原 id。撤销栈、编辑器选中态、AI 结果回填都按 id 记账，
   // 整份换新 id 会让「刚校对完的这一段」在编辑器里悄悄丢掉选中
   const reuse = cues.length === picked.length
-  const built: SubtitleSegment[] = cues.map((cue, i) => ({
-    id: reuse ? picked[i].id : uid('seg'),
-    start: Number(cue.start.toFixed(3)),
-    end: Number(cue.end.toFixed(3)),
-    text: stripInvisible(cue.text).trim(),
-    origin: stripInvisible(cue.text).trim(),
-    issues: [],
-  }))
+  const built: SubtitleSegment[] = cues.map((cue, i) => {
+    const speaker = speakers?.[i]
+    return {
+      id: reuse ? picked[i].id : uid('seg'),
+      start: Number(cue.start.toFixed(3)),
+      end: Number(cue.end.toFixed(3)),
+      text: stripInvisible(cue.text).trim(),
+      origin: stripInvisible(cue.text).trim(),
+      issues: [],
+      ...(typeof speaker === 'number' ? { speaker } : {}),
+    }
+  })
   const builtIds = new Set(built.map((s) => s.id))
 
   // 按时间码归位：合并/拆分后条数可能变，靠位置插回去一定会错位

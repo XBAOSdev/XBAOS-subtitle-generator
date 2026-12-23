@@ -39,6 +39,8 @@ export interface ReviewPromptTarget {
   /** 该文件时长（秒）。多文件时用来告诉模型时间码的边界 */
   durationSec: number
   segments: SubtitleSegment[]
+  /** 条目的讲话人称呼；没有标注时返回空串。给了就在每条正文前加「称呼：」，并让模型原样保留 */
+  speakerNameOf?: (seg: SubtitleSegment) => string
 }
 
 /** 影响提示词措辞的本地设置快照（从 settings store 抽出来，保持本模块是纯函数） */
@@ -137,7 +139,7 @@ function specClause(options: ReviewPromptOptions): string {
 }
 
 /** 【输出格式】段落 */
-function formatClause(multi: boolean, duration: string): string {
+function formatClause(multi: boolean, duration: string, speakers = false): string {
   const rows = [
     '- 只输出校对后的字幕正文，不要任何解释、说明、前言、结语。',
     '- 保持标准 SRT 格式：每一条为序号（从 1 开始连续递增）+ 换行 + 时间码' +
@@ -145,6 +147,12 @@ function formatClause(multi: boolean, duration: string): string {
     '- 时间码要重新对齐：经过删除、合并、拆分之后，后一条的开始时间要顺延跟进，' +
       '不允许出现时间重叠、时间倒流。',
   ]
+  if (speakers) {
+    rows.push(
+      '- 每条正文开头的「称呼：」是讲话人标注，必须原样保留：不改称呼、不删除、不翻译，也不把它当正文润色。',
+      '- 只合并同一称呼的相邻条目；不同称呼的内容不要合成一条。',
+    )
+  }
   if (multi) {
     rows.push(
       '- 输出必须按下面的分段结构组织，**原样保留每一个「【文件 k/N】文件名」行** ——' +
@@ -275,7 +283,15 @@ export function buildReviewPrompt(input: ReviewPromptInput): ReviewPromptResult 
     fileName: t.fileName,
     durationSec: t.durationSec,
     segments: usable(t.segments),
+    speakerNameOf: t.speakerNameOf,
   }))
+  const hasSpeakers = targets.some((t) =>
+    t.segments.some((s) => typeof s.speaker === 'number' && !!t.speakerNameOf?.(s)),
+  )
+  const srtOf = (t: (typeof targets)[number]): string =>
+    hasSpeakers && t.speakerNameOf
+      ? serializeSrt(t.segments, { speakerPrefix: true, speakerNameOf: t.speakerNameOf })
+      : serializeSrt(t.segments)
 
   const segmentCount = targets.reduce((n, t) => n + t.segments.length, 0)
 
@@ -284,10 +300,10 @@ export function buildReviewPrompt(input: ReviewPromptInput): ReviewPromptResult 
   if (multi) {
     targets.forEach((t, i) => {
       blocks.push(`【文件 ${i + 1}/${targets.length}】${t.fileName}`)
-      blocks.push(serializeSrt(t.segments))
+      blocks.push(srtOf(t))
     })
   } else if (targets.length === 1) {
-    blocks.push(serializeSrt(targets[0].segments))
+    blocks.push(srtOf(targets[0]))
   }
   const body = blocks.join('\n\n')
 
@@ -300,7 +316,8 @@ export function buildReviewPrompt(input: ReviewPromptInput): ReviewPromptResult 
     `你是一位专业的${zh ? '中文字幕' : '多语言字幕'}编辑。` +
     '下面是一段由语音识别自动生成的字幕，格式为 SRT，由「序号 / 时间码 / 文字」三部分构成。' +
     '识别结果可能存在这些问题：错别字与同音字错误、标点缺失或误用、断句不当、' +
-    '数字与单位写法不统一、语气词与口头禅冗杂，以及识别产生的无意义重复句或整句错误。'
+    '数字与单位写法不统一、语气词与口头禅冗杂，以及识别产生的无意义重复句或整句错误。' +
+    (hasSpeakers ? '每条正文开头的「称呼：」是这句话的讲话人，属于字幕的一部分。' : '')
 
   const canDo = [
     '1. 修正错别字、同音字错误。需结合上下文判断，拿不准的保持原样。',
@@ -343,7 +360,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): ReviewPromptResult 
     sections.push(scriptClause(options.script, options.scriptStrength ?? 2), '')
   }
 
-  sections.push('【输出格式】', formatClause(multi, duration), '', '【待校对的字幕】', body)
+  sections.push('【输出格式】', formatClause(multi, duration, hasSpeakers), '', '【待校对的字幕】', body)
 
   const prompt = sections.join('\n')
 

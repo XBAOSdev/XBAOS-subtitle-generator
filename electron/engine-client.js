@@ -496,15 +496,21 @@ export class EngineClient extends EventEmitter {
    * 分离读的是同一份音频与两个独立小模型，跟当前识别的是 whisper 还是
    * SenseVoice 无关，所以两套架构都能用同一份分离结果。
    *
-   * @param {{audio: string, segModel: string, embedModel: string,
+   * @param {{audio?: string, audios?: string[], segModel: string, embedModel: string,
    *          numSpeakers?: number, threshold?: number, threads?: number}} opts
+   *   audios 给了就按顺序把这些音频接成一条做同一次聚类（项目级），结果里每段带
+   *   audio（第几份）与本地时间；audio 是单份的老用法。
    * @param {(msg: object) => void} [onEvent]
    */
   diarize(opts, onEvent) {
     const payload = {
-      audio: opts.audio,
       segModel: opts.segModel,
       embedModel: opts.embedModel,
+    }
+    if (Array.isArray(opts.audios) && opts.audios.length > 0) {
+      payload.audios = opts.audios.slice()
+    } else {
+      payload.audio = opts.audio
     }
     if (typeof opts.numSpeakers === 'number' && opts.numSpeakers > 0) {
       payload.numSpeakers = opts.numSpeakers

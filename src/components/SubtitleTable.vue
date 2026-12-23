@@ -341,10 +341,20 @@ function toggleAll(): void {
   else editor.selectedIds = [...allIds.value]
 }
 
-/** 复选框：Shift 连选，其余（含 Ctrl）切换这一条 */
+/**
+ * 复选框：Shift 连选，其余切换这一条。
+ *
+ * 不要在 click 里 preventDefault：浏览器回滚原生勾选发生在事件收尾，而 Vue 的
+ * 状态刷新（微任务）已经先一步写进了勾选状态 —— 回滚会把刚打上/去掉的勾又盖
+ * 回去，结果是「选中了但勾不显示」。不拦原生勾选，等更新结束后再按最终状态
+ * 把 DOM 对齐一次（Shift 连选时原生切换的结果可能和区间结果不一致）。
+ */
 function onCheckClick(event: MouseEvent, id: string): void {
-  event.preventDefault()
   editor.select(id, event.shiftKey ? 'range' : 'toggle', allIds.value)
+  const input = event.target as HTMLInputElement | null
+  void nextTick(() => {
+    if (input) input.checked = editor.selectedIds.includes(id)
+  })
 }
 
 /**
