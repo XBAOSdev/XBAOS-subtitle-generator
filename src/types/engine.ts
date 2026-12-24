@@ -924,7 +924,7 @@ export interface XbaosBridge {
     /** 取服务商的模型列表（设置页「获取可用模型」） */
     listModels: (options?: { baseUrl?: string; apiKey?: string }) => Promise<AiApiModelsResult>
     /** 发一次非流式的对话请求，返回回复正文、用量与耗时 */
-    chat: (options: { task: AiApiTask; prompt: string }) => Promise<AiApiChatResult>
+    chat: (options: { task: AiApiTask; prompt: string; system?: string }) => Promise<AiApiChatResult>
     abort: () => Promise<{ ok: boolean }>
   }
 
@@ -934,15 +934,15 @@ export interface XbaosBridge {
 
 /* ------------------------------------------------------------------ 外部 AI API */
 
-/** 外部 AI 接口能用于哪些功能。目前只有校对与翻译 */
-export type AiApiTask = 'review' | 'translate'
+/** 外部 AI 接口能用于哪些功能：校对、翻译、实时纪要纠错 */
+export type AiApiTask = 'review' | 'translate' | 'meeting'
 
 export interface AiApiConfig {
   /** 选中的服务商预设 id（src/data/apiProviders.ts）；自定义为 'custom'，未选为空串 */
   provider: string
   baseUrl: string
   model: string
-  enabled: { review: boolean; translate: boolean }
+  enabled: { review: boolean; translate: boolean; meeting: boolean }
   /** 是否已保存 API Key（永远不返回 Key 本身） */
   hasKey: boolean
   /** 已保存 Key 的尾部指纹，例如「…ab12」；没有 Key 时为空串 */
@@ -959,9 +959,9 @@ export interface AiApiConfigPatch {
   model?: string
   /** 新密钥；留空表示保持已保存的那份 */
   apiKey?: string
-  /** 删除已保存的密钥（同时会关闭两个功能的 API 模式） */
+  /** 删除已保存的密钥（同时会关闭所有功能的 API 模式） */
   clearKey?: boolean
-  enabled?: Partial<{ review: boolean; translate: boolean }>
+  enabled?: Partial<{ review: boolean; translate: boolean; meeting: boolean }>
 }
 
 export type AiApiSaveResult =

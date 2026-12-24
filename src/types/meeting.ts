@@ -61,6 +61,33 @@ export interface MeetingDoc {
   notes: MeetingNote[]
   summary: string
   speakers: { mapping: Record<string, string> }
+  /** 实时纪要 AI 纠错的累计用量。旧纪要没有这个字段 */
+  aiFix?: MeetingAiFixMeta
+}
+
+/** 实时纪要 AI 纠错累计的 Token。只记 Token，不记金额 */
+export interface MeetingAiFixTotals {
+  prompt: number
+  completion: number
+  cacheHit: number
+  cacheMiss: number
+  total: number
+  /** 发出的批次次数（含失败） */
+  calls: number
+  failed: number
+  /** 服务商有没有返回过 usage；false 时界面显示「—」 */
+  metered: boolean
+  /** 服务商有没有返回过缓存明细；false 时缓存两项显示「—」 */
+  cacheKnown: boolean
+}
+
+export interface MeetingAiFixMeta {
+  version: 1
+  totals: MeetingAiFixTotals
+  /** 服务商 id（预设里的 id 或 custom）与模型名，只用于悬停浮层的说明 */
+  provider: string
+  model: string
+  updatedAt: number
 }
 
 /** 列表页的一行 */

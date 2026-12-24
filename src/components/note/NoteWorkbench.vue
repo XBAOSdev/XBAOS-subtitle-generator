@@ -13,6 +13,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMeetingStore } from '@/stores/meeting'
 import Icon from '@/components/Icon.vue'
 import ImageViewer from '@/components/note/ImageViewer.vue'
+import AiFixBadge from '@/components/note/AiFixBadge.vue'
 import type { Paragraph } from '@/utils/paragraphs'
 import type { MeetingNote } from '@/types/meeting'
 
@@ -771,6 +772,7 @@ onBeforeUnmount(() => {
             　已落 {{ meeting.chunkCount }} 段
           </template>
         </span>
+        <AiFixBadge :fix="meeting.doc?.aiFix" />
         <span class="work__foot-gap" />
         <template v-if="meeting.diarizePercent !== null">
           <button class="btn" type="button" @click="meeting.abortDiarize()">
@@ -814,6 +816,7 @@ onBeforeUnmount(() => {
           音频不可用
         </span>
         <span v-else-if="!meeting.audioUrl" class="work__foot-note">没有整段音频</span>
+        <AiFixBadge :fix="meeting.doc?.aiFix" />
       </template>
     </footer>
 

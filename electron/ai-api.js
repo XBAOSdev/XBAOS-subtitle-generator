@@ -53,7 +53,7 @@ function emptyState() {
     provider: '',
     baseUrl: '',
     model: '',
-    enabled: { review: false, translate: false },
+    enabled: { review: false, translate: false, meeting: false },
     keyCipher: '',
     keyHint: '',
     // 密文属于哪一家服务商：换了服务商要重新填该家的密钥，换回来还能用
@@ -76,6 +76,7 @@ async function loadState() {
         enabled: {
           review: raw.enabled?.review === true,
           translate: raw.enabled?.translate === true,
+          meeting: raw.enabled?.meeting === true,
         },
         keyCipher: typeof raw.keyCipher === 'string' ? raw.keyCipher : '',
         keyHint: typeof raw.keyHint === 'string' ? raw.keyHint : '',
@@ -216,7 +217,7 @@ async function testConnection(options = {}) {
 }
 
 async function chat(options = {}) {
-  const task = options.task === 'translate' ? 'translate' : 'review'
+  const task = options.task === 'translate' ? 'translate' : options.task === 'meeting' ? 'meeting' : 'review'
   const prompt = typeof options.prompt === 'string' ? options.prompt : ''
   if (!prompt.trim()) return { ok: false, message: '提示词为空，没有可发送的内容。' }
   if (prompt.length > MAX_PROMPT_CHARS) return { ok: false, message: '内容太长，一次发不完；请缩小处理范围后重试。' }
@@ -232,10 +233,16 @@ async function chat(options = {}) {
   const model = normalizeModel(state.model)
   if (!model) return { ok: false, message: '请先在设置里选择模型。' }
   const { chat: url } = endpoints(base.value)
-  const body = {
-    model,
-    messages: [{ role: 'user', content: prompt }],
-    stream: false,
+  const system = typeof options.system === 'string' && options.system.trim() ? options.system.trim() : ''
+  const messages = []
+  if (system) messages.push({ role: 'system', content: system })
+  messages.push({ role: 'user', content: prompt })
+  const body = { model, messages, stream: false }
+  if (task === 'meeting') {
+    // 实时纠错要快要省：关掉思考（DeepSeek Flash 默认开）、温度压低、输出封顶
+    body.temperature = 0.2
+    body.max_tokens = Math.min(8192, Math.ceil(prompt.length * 1 + 256))
+    if (state.provider === 'deepseek') body.thinking = { type: 'disabled' }
   }
   const started = Date.now()
   const r = await fetchJson(url, {
@@ -317,11 +324,11 @@ export function registerAiApi() {
       }
     }
     if (patch.enabled && typeof patch.enabled === 'object') {
-      for (const k of ['review', 'translate']) {
+      for (const k of ['review', 'translate', 'meeting']) {
         if (typeof patch.enabled[k] === 'boolean') next.enabled[k] = patch.enabled[k]
       }
     }
-    if (next.enabled.review || next.enabled.translate) {
+    if (next.enabled.review || next.enabled.translate || next.enabled.meeting) {
       if (!next.keyCipher) {
         return { ok: false, message: '请先填写 API 密钥。', config: publicConfig(prev) }
       }
@@ -336,7 +343,7 @@ export function registerAiApi() {
         }
       }
     }
-    if ((next.enabled.review || next.enabled.translate) && !next.model) {
+    if ((next.enabled.review || next.enabled.translate || next.enabled.meeting) && !next.model) {
       return { ok: false, message: '请先选择模型。', config: publicConfig(prev) }
     }
     await writeState(next)

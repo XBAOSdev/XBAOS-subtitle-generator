@@ -13,7 +13,7 @@
 
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import type { MeetingDoc, MeetingNote, MeetingSummary } from '@/types/meeting'
+import type { MeetingAiFixMeta, MeetingDoc, MeetingNote, MeetingSummary } from '@/types/meeting'
 import {
   DEFAULT_MAX_CHARS,
   deriveParagraphs,
@@ -46,6 +46,20 @@ import { sniffImage } from '@/utils/image'
 import type { DocxMedia } from '@/utils/docx/docx'
 import { useUiStore } from '@/stores/ui'
 import { useSettingsStore } from '@/stores/settings'
+import {
+  addMeetingFixFailure,
+  addMeetingFixUsage,
+  buildMeetingFixRequest,
+  emptyMeetingFixTotals,
+  markMeetingFixFailed,
+  meetingFixChars,
+  parseMeetingFixReply,
+  MEETING_FIX_BATCH_CHARS,
+  MEETING_FIX_IDLE_MS,
+  MEETING_FIX_MAX_BATCH_CHARS,
+  MEETING_FIX_MAX_FAILURES,
+  MEETING_FIX_MIN_CHARS,
+} from '@/utils/meetingFix'
 
 /* ------------------------------------------------------------------ 常量 */
 
@@ -475,6 +489,7 @@ export const useMeetingStore = defineStore('meeting', () => {
       ui.notify('info', '正在收尾', '讲话人区分尚未结束。')
       return false
     }
+    resetMeetingFix()
     const api = bridge()
     if (!api) {
       loadDemoDoc(id)
@@ -502,6 +517,7 @@ export const useMeetingStore = defineStore('meeting', () => {
   }
 
   function closeActive(): void {
+    resetMeetingFix()
     void stopPlayback()
     activeId.value = null
     dir.value = ''
@@ -567,6 +583,209 @@ export const useMeetingStore = defineStore('meeting', () => {
       ui.notify('error', '保存纪要失败', err instanceof Error ? err.message : String(err))
     })
     return saveChain
+  }
+
+  /* ---------------------------------------------------------------- 实时纪要 API 纠错 */
+
+  /*
+   * 识别出来的文字在后台分批交给外部 AI 改错，不另开窗口、不挡录音。
+   *
+   * 省 Token 的三条底线：只送新增的段落；按字数攒批（不逐句）；固定前缀每次相同。
+   * 任何失败都保留识别原文，只把 token 累计记到当前纪要的 aiFix 上。
+   */
+  const aiFixPending: string[] = []
+  let aiFixTimer: number | null = null
+  let aiFixInFlightTask: Promise<void> | null = null
+  let aiFixGen = 0
+  let aiFixStopped = true
+  let aiFixPaused = false
+  let aiFixFailStreak = 0
+
+  function clearAiFixTimer(): void {
+    if (aiFixTimer !== null) {
+      window.clearTimeout(aiFixTimer)
+      aiFixTimer = null
+    }
+  }
+
+  /** 没有新内容后等一会儿再把零头发出去 */
+  function armAiFixTimer(delay = MEETING_FIX_IDLE_MS): void {
+    clearAiFixTimer()
+    aiFixTimer = window.setTimeout(() => {
+      aiFixTimer = null
+      void flushMeetingFix(false)
+    }, delay)
+  }
+
+  function pendingAiFixChars(): number {
+    const d = doc.value
+    if (!d) return 0
+    const texts = new Map(d.segments.map((s) => [s.id, s.text]))
+    let sum = 0
+    for (const id of aiFixPending) sum += meetingFixChars(texts.get(id) ?? '')
+    return sum
+  }
+
+  function resetMeetingFix(): void {
+    aiFixGen += 1
+    clearAiFixTimer()
+    aiFixPending.length = 0
+    aiFixInFlightTask = null
+    aiFixStopped = true
+    aiFixPaused = false
+    aiFixFailStreak = 0
+  }
+
+  /** 新识别出的字幕段落排进纠错队列；攒够一批或空闲计时到点后发送 */
+  function queueMeetingFix(segments: readonly { id: string }[]): void {
+    if (aiFixStopped || aiFixPaused || segments.length === 0) return
+    for (const s of segments) aiFixPending.push(s.id)
+    if (aiFixInFlightTask) return
+    if (pendingAiFixChars() >= MEETING_FIX_BATCH_CHARS) {
+      clearAiFixTimer()
+      void flushMeetingFix(false)
+    } else if (aiFixTimer === null) {
+      armAiFixTimer()
+    }
+  }
+
+  function ensureMeetingFixMeta(d: MeetingDoc): MeetingAiFixMeta {
+    if (!d.aiFix) {
+      d.aiFix = { version: 1, totals: emptyMeetingFixTotals(), provider: '', model: '', updatedAt: 0 }
+    }
+    return d.aiFix
+  }
+
+  function flushMeetingFix(force: boolean): Promise<void> {
+    if (aiFixInFlightTask) return aiFixInFlightTask
+    const task = runMeetingFixBatch(force).finally(() => {
+      if (aiFixInFlightTask === task) aiFixInFlightTask = null
+      if (!aiFixStopped && !aiFixPaused && aiFixPending.length > 0 && aiFixTimer === null) {
+        if (pendingAiFixChars() >= MEETING_FIX_BATCH_CHARS) void flushMeetingFix(false)
+        else armAiFixTimer()
+      }
+    })
+    aiFixInFlightTask = task
+    return task
+  }
+
+  async function runMeetingFixBatch(force: boolean): Promise<void> {
+    if (!force && aiFixStopped) return
+    const api = window.xbaos?.api
+    const d = doc.value
+    if (!api || !d || aiFixPaused || aiFixPending.length === 0) return
+
+    let cfg: Awaited<ReturnType<NonNullable<typeof api>['getConfig']>> | null = null
+    try {
+      cfg = await api.getConfig()
+    } catch {
+      return
+    }
+    if (!cfg?.enabled?.meeting || !cfg.hasKey) {
+      // 没开这一项：不再积压，也不发请求
+      aiFixPending.length = 0
+      return
+    }
+
+    const gen = aiFixGen
+    const byId = new Map(d.segments.map((s) => [s.id, s]))
+    const picked: { id: string; text: string }[] = []
+    const rest: string[] = []
+    let chars = 0
+    for (const id of aiFixPending) {
+      const seg = byId.get(id)
+      if (!seg) continue
+      const len = meetingFixChars(seg.text)
+      if (picked.length > 0 && (chars + len > MEETING_FIX_MAX_BATCH_CHARS || picked.length >= 40)) {
+        rest.push(id)
+        continue
+      }
+      picked.push({ id, text: seg.text })
+      chars += len
+    }
+    aiFixPending.length = 0
+    aiFixPending.push(...rest)
+    if (picked.length === 0) return
+    if (!force && rest.length === 0 && chars < MEETING_FIX_MIN_CHARS) {
+      // 太短：放回去等后面的内容
+      aiFixPending.unshift(...picked.map((p) => p.id))
+      armAiFixTimer()
+      return
+    }
+    if (chars < 2) return
+
+    const originals = picked.map((p) => p.text)
+    const req = buildMeetingFixRequest(originals)
+    let res:
+      | Awaited<ReturnType<NonNullable<typeof api>['chat']>>
+      | { ok: false; message: string }
+    try {
+      res = await api.chat({ task: 'meeting', prompt: req.prompt, system: req.system })
+    } catch (err) {
+      res = { ok: false, message: err instanceof Error ? err.message : String(err) }
+    }
+    // 已经切走/开了另一场录音：结果作废，不动新文档
+    if (gen !== aiFixGen || doc.value !== d) return
+
+    const meta = ensureMeetingFixMeta(d)
+    if (!res.ok) {
+      meta.totals = addMeetingFixFailure(meta.totals)
+      meta.updatedAt = Date.now()
+      aiFixFailStreak += 1
+      if (aiFixFailStreak >= MEETING_FIX_MAX_FAILURES && !aiFixPaused) {
+        aiFixPaused = true
+        aiFixPending.length = 0
+        ui.notify('warning', '实时纪要纠错已暂停', res.message || '连续几次调用未成功')
+      }
+      await persist()
+      return
+    }
+
+    // 请求成功就产生了费用：不管回复能不能用，Token 都要记
+    meta.totals = addMeetingFixUsage(meta.totals, res.usage)
+    meta.provider = cfg.provider || meta.provider
+    meta.model = res.model || cfg.model || meta.model
+    meta.updatedAt = Date.now()
+
+    const merged = parseMeetingFixReply(res.content, originals)
+    if (!merged) {
+      meta.totals = markMeetingFixFailed(meta.totals)
+      aiFixFailStreak += 1
+      if (aiFixFailStreak >= MEETING_FIX_MAX_FAILURES) {
+        aiFixPaused = true
+        aiFixPending.length = 0
+      }
+      await persist()
+      return
+    }
+
+    aiFixFailStreak = 0
+    for (let i = 0; i < picked.length; i += 1) {
+      const next = merged[i]
+      if (!next) continue
+      const item = picked[i]
+      const seg = d.segments.find((s) => s.id === item.id)
+      if (!seg) continue
+      // 请求在飞时用户已经改过这一句：不要把 AI 的结果盖上去
+      if (seg.text !== item.text) continue
+      if (seg.text === next) continue
+      seg.text = next
+    }
+    await persist()
+  }
+
+  /** 录音结束时把剩下的零头发完（最多一次，失败即停） */
+  async function drainMeetingFix(): Promise<void> {
+    clearAiFixTimer()
+    aiFixStopped = true
+    if (aiFixInFlightTask) await aiFixInFlightTask.catch(() => {})
+    let guard = 0
+    while (aiFixPending.length > 0 && !aiFixPaused && guard < 3) {
+      guard += 1
+      const before = aiFixPending.length
+      await flushMeetingFix(true)
+      if (aiFixPending.length >= before) break
+    }
   }
 
   /* ---------------------------------------------------------------- 录音采集 */
@@ -973,6 +1192,8 @@ export const useMeetingStore = defineStore('meeting', () => {
     if (segments.length) {
       d.segments.push(...segments)
       d.segments.sort((a, b) => a.start - b.start)
+      // 新出的段落排进后台纠错队列：攒批后发送，不阻塞识别
+      queueMeetingFix(segments)
     }
     const chunk = d.chunks.find((c) => c.file === rel)
     if (chunk) chunk.state = 'done'
@@ -1004,6 +1225,9 @@ export const useMeetingStore = defineStore('meeting', () => {
     profiles = []
     lastSpeaker = -1
     resetPendingSpeaker()
+    // 新的一场录音：AI 纠错从空队列开始
+    resetMeetingFix()
+    aiFixStopped = false
     noiseFloor = 0.004
     chunkBuf = new Float32Array(TARGET_RATE * 30)
     elapsed.value = 0
@@ -1302,6 +1526,8 @@ export const useMeetingStore = defineStore('meeting', () => {
 
     // 等识别队列跑完，再拼整段 —— 顺序反了会把还没识别的分段删掉
     await queue.catch(() => {})
+    // 收尾前把纠错队列里剩下的零头发完（最多一次，失败即停）
+    await drainMeetingFix()
     d.durationSec = Math.round(chunkStartSec * 10) / 10
     await finalize(d, id)
   }

@@ -60,6 +60,14 @@ import {
   speakerName,
 } from '../src/utils/speaker'
 import { buildWrapWords } from '../src/utils/wrapWords'
+import {
+  addMeetingFixFailure,
+  addMeetingFixUsage,
+  buildMeetingFixRequest,
+  emptyMeetingFixTotals,
+  markMeetingFixFailed,
+  parseMeetingFixReply,
+} from '../src/utils/meetingFix'
 import { LEGAL_EFFECTIVE } from '../src/legal/index'
 import { isQuestion, punctuateCues } from '../src/utils/punct'
 import {
@@ -7822,6 +7830,45 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
       third?.text === '第三条',
     JSON.stringify(partial.map((s) => [s.start, s.speaker, s.text])),
   )
+}
+
+/* ---- 2026-12-23：实时纪要 API 纠错的请求/回复/累计 ---- */
+{
+  const originals = ['今天我们来讨论一下预算的问题', '第二季度要上线的新功能已经确定了']
+  const req = buildMeetingFixRequest(originals)
+  check(
+    '纠错请求：带编号的逐行文本',
+    req.prompt === '1. 今天我们来讨论一下预算的问题\n2. 第二季度要上线的新功能已经确定了' && req.system.includes('行数相同'),
+    req.prompt,
+  )
+  const req2 = buildMeetingFixRequest(['换一条内容'])
+  check('固定前缀每次都一样（利于命中缓存）', req.system === req2.system)
+
+  const good = parseMeetingFixReply('1. 今天我们来讨论一下预算的问题\n2. 第二季度要上线的新功能已经确定了。', originals)
+  check('回复按编号对齐，补齐的标点保留', good?.[0] === '今天我们来讨论一下预算的问题' && good?.[1]?.endsWith('。'), JSON.stringify(good))
+  check('行数不对整批作废', parseMeetingFixReply('1. 只有一行', originals) === null)
+  check('没有编号时按顺序逐行对齐', parseMeetingFixReply('今天我们来讨论一下预算的问题\n第二季度要上线的新功能已经确定了。', originals)?.[1]?.endsWith('。') === true)
+  check('一半带编号一半不带 → 整批作废', parseMeetingFixReply('1. 甲乙丙丁戊己庚辛\n没编号的一行', originals) === null)
+  check('编号重复 → 整批作废', parseMeetingFixReply('1. 甲乙丙丁戊己庚辛\n1. 第二季度要上线的新功能已经确定了。', originals) === null)
+  const wild = parseMeetingFixReply('1. 这完全改写成了一句非常非常长而且和原文毫无关系的另外一句话\n2. 第二季度要上线的新功能已经确定了。', originals)
+  check('改写幅度过大的那一行保留原文（null），其余正常', wild?.[0] === null && wild?.[1]?.endsWith('。') === true, JSON.stringify(wild))
+
+  let t = emptyMeetingFixTotals()
+  t = addMeetingFixUsage(t, { prompt: 300, completion: 120, total: 420, cacheHit: 0, cacheMiss: 300 })
+  t = addMeetingFixUsage(t, { prompt: 280, completion: 100, total: 380, cacheHit: 50, cacheMiss: 230 })
+  check(
+    '用量累计：输入/输出/合计/缓存分别相加',
+    t.prompt === 580 && t.completion === 220 && t.total === 800 && t.cacheHit === 50 && t.cacheMiss === 530 && t.calls === 2 && t.metered && t.cacheKnown,
+    JSON.stringify(t),
+  )
+  let bare = addMeetingFixUsage(emptyMeetingFixTotals(), { prompt: 100, completion: null, total: 100, cacheHit: null, cacheMiss: null })
+  check('没给缓存明细的：缓存两项不算、标记 cacheKnown=false', bare.cacheHit === 0 && bare.cacheKnown === false && bare.metered === true)
+  let na = addMeetingFixUsage(emptyMeetingFixTotals(), null)
+  check('没有 usage：调用计数，但不编造 Token', na.calls === 1 && na.metered === false && na.total === 0)
+  na = addMeetingFixFailure(na)
+  check('失败：调用与失败各加一', na.calls === 2 && na.failed === 1)
+  const marked = markMeetingFixFailed(na)
+  check('格式不合格（已计用量）：只加失败数', marked.calls === 2 && marked.failed === 2)
 }
 
 console.log(`\n通过 ${pass}，失败 ${fail}`)
