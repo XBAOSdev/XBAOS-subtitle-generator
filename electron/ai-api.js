@@ -131,10 +131,10 @@ function encryptKey(plain) {
   return safeStorage.encryptString(plain).toString('base64')
 }
 
-async function fetchJson(url, init) {
+async function fetchJson(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
   const ctrl = new AbortController()
   inflight.add(ctrl)
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   try {
     const res = await fetch(url, { ...init, signal: ctrl.signal })
     const text = await res.text()
@@ -245,15 +245,20 @@ async function chat(options = {}) {
     if (state.provider === 'deepseek') body.thinking = { type: 'disabled' }
   }
   const started = Date.now()
-  const r = await fetchJson(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
+  const r = await fetchJson(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-  })
+    // 实时纪要纠错是后台小批任务，不能按整份校对那样等 15 分钟：超时就当这批失败
+    task === 'meeting' ? 30_000 : REQUEST_TIMEOUT_MS,
+  )
   if (r.aborted) return { ok: false, message: '请求已取消或超时。' }
   if (r.error) return { ok: false, message: networkMessage(r.error) }
   if (!r.res.ok) {

@@ -160,57 +160,15 @@ bool appendSamples(const BYTE *p, DWORD bytes, const GUID &subtype, UINT32 bits,
 
 } // namespace
 
-bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
-                           std::string &err) {
-    if (!data || size == 0) {
-        err = "文件为空";
-        return false;
-    }
-    // SHCreateMemStream 的长度参数是 UINT
-    if (size > 0xFFFFFF00u) {
-        err = "文件过大，超出系统解码器的处理范围";
-        return false;
-    }
+namespace {
 
-    ComScope com;
-    if (!com.usable()) {
-        err = "无法初始化 COM，系统解码器不可用";
-        return false;
-    }
-    const HRESULT mfHr = ensureMfStarted();
-    if (FAILED(mfHr)) {
-        err = mfErrorText(mfHr, "Media Foundation 启动失败");
-        return false;
-    }
-
-    /*
-     * 走内存流而不是文件路径：引擎的既有约定是「解码器只吃内存字节」（见 decoders.hpp
-     * 顶部），这样中文路径、临时文件、被占用的文件都不会成为变量。
-     * SHCreateMemStream 会复制一份数据 —— 换来的是不必自己实现 IStream，
-     * 两个引擎都能直接跑，代价是解码期间多占一份文件大小的内存。
-     */
-    ComPtr<IStream> stream;
-    stream.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE *>(data), (UINT)size));
-    if (!stream) {
-        err = "内存不足，无法为解码分配缓冲区";
-        return false;
-    }
-
-    ComPtr<IMFByteStream> byteStream;
-    HRESULT hr = ::MFCreateMFByteStreamOnStream(stream.Get(), &byteStream);
-    if (FAILED(hr)) {
-        err = mfErrorText(hr, "创建字节流");
-        return false;
-    }
-
-    // 同步读取：不传属性对象即可（异步需要 IMFSourceReaderCallback）
-    ComPtr<IMFSourceReader> reader;
-    hr = ::MFCreateSourceReaderFromByteStream(byteStream.Get(), nullptr, &reader);
-    if (FAILED(hr)) {
-        err = mfErrorText(hr, "解析容器");
-        return false;
-    }
-
+/**
+ * 解码器本体：拿到已经打开的 SourceReader 之后，选音轨、协商输出格式、读样本。
+ * 内存流与文件路径两条入口共用这一段，行为完全一致。
+ */
+bool decodeWithReader(IMFSourceReader *reader, DecodedAudio &out,
+                      std::string &err) {
+    HRESULT hr = S_OK;
     // 只看第一条音轨：MP4 里的视频轨一律不选，避免把整段视频解出来
     reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     hr = reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
@@ -365,8 +323,104 @@ bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
     out.pcm = std::move(interleaved);
     out.channels = (int)channels;
     out.sample_rate = (int)rate;
-    return true;
+    return true;    return true;
 }
+
+} // namespace
+bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out,
+                           std::string &err) {
+    if (!data || size == 0) {
+        err = "文件为空";
+        return false;
+    }
+    // SHCreateMemStream 的长度参数是 UINT
+    if (size > 0xFFFFFF00u) {
+        err = "文件过大，超出系统解码器的处理范围";
+        return false;
+    }
+
+    ComScope com;
+    if (!com.usable()) {
+        err = "无法初始化 COM，系统解码器不可用";
+        return false;
+    }
+    const HRESULT mfHr = ensureMfStarted();
+    if (FAILED(mfHr)) {
+        err = mfErrorText(mfHr, "Media Foundation 启动失败");
+        return false;
+    }
+
+    /*
+     * 走内存流而不是文件路径：引擎的既有约定是「解码器只吃内存字节」（见 decoders.hpp
+     * 顶部），这样中文路径、临时文件、被占用的文件都不会成为变量。
+     * SHCreateMemStream 会复制一份数据 —— 换来的是不必自己实现 IStream，
+     * 两个引擎都能直接跑，代价是解码期间多占一份文件大小的内存。
+     */
+    ComPtr<IStream> stream;
+    stream.Attach(::SHCreateMemStream(reinterpret_cast<const BYTE *>(data), (UINT)size));
+    if (!stream) {
+        err = "内存不足，无法为解码分配缓冲区";
+        return false;
+    }
+
+    ComPtr<IMFByteStream> byteStream;
+    HRESULT hr = ::MFCreateMFByteStreamOnStream(stream.Get(), &byteStream);
+    if (FAILED(hr)) {
+        err = mfErrorText(hr, "创建字节流");
+        return false;
+    }
+
+    // 同步读取：不传属性对象即可（异步需要 IMFSourceReaderCallback）
+    ComPtr<IMFSourceReader> reader;
+    hr = ::MFCreateSourceReaderFromByteStream(byteStream.Get(), nullptr, &reader);
+    if (FAILED(hr)) {
+        err = mfErrorText(hr, "解析容器");
+        return false;
+    }
+
+    return decodeWithReader(reader.Get(), out, err);
+}
+
+bool decodeMediaFoundationFromPath(const std::string &path, DecodedAudio &out,
+                                   std::string &err) {
+    if (path.empty()) {
+        err = "文件为空";
+        return false;
+    }
+    ComScope com;
+    if (!com.usable()) {
+        err = "无法初始化 COM，系统解码器不可用";
+        return false;
+    }
+    const HRESULT mfHr = ensureMfStarted();
+    if (FAILED(mfHr)) {
+        err = mfErrorText(mfHr, "Media Foundation 启动失败");
+        return false;
+    }
+
+    /*
+     * 走文件路径让系统解码器自己按需读：几百 MB 的视频文件里音轨往往只有几 MB，
+     * 没必要把整份视频读进内存（更不该因为视频本身大就被 256 MB 上限挡住）。
+     * 路径是 UTF-8，转成 UTF-16 再交给 MFCreateSourceReaderFromURL（支持中文路径）。
+     */
+    const int need = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), nullptr, 0);
+    if (need <= 0) {
+        err = "文件路径无效";
+        return false;
+    }
+    std::wstring wide;
+    wide.resize((size_t)need);
+    ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), &wide[0], need);
+
+    ComPtr<IMFSourceReader> reader;
+    HRESULT hr = ::MFCreateSourceReaderFromURL(wide.c_str(), nullptr, &reader);
+    if (FAILED(hr)) {
+        err = mfErrorText(hr, "打开文件");
+        return false;
+    }
+    return decodeWithReader(reader.Get(), out, err);
+}
+
 
 } // namespace xdec
 

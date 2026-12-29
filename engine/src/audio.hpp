@@ -578,6 +578,39 @@ inline void highPass(AudioData &a, double cutoff_hz = 80.0) {
  * 返回 false 时 err 里是给用户看的中文说明。
  */
 inline bool loadAudio16k(const std::string &path, AudioData &out, std::string &err) {
+    /*
+     * 先只读开头 16 字节做格式判断。MP4 / MOV / MKV / 裸 ADTS 这些交给系统解码器，
+     * 走文件路径让它自己按需读：几百 MB 甚至上 GB 的视频里音轨通常只有几 MB，
+     * 不能因为视频文件本身大就被 readFile 的 256 MB 上限挡住，也没必要整份读入内存。
+     * 其余格式（WAV / MP3 / FLAC / OGG 等）仍按原来的方式整份读入再解码。
+     */
+    {
+        std::ifstream probe(xbaos::pathFromUtf8(path), std::ios::binary);
+        if (probe) {
+            probe.seekg(0, std::ios::end);
+            const std::streamoff sz = probe.tellg();
+            if (sz <= 0) {
+                err = "文件为空：" + path;
+                return false;
+            }
+            probe.seekg(0, std::ios::beg);
+            uint8_t head[16] = {0};
+            const std::streamsize want = (std::streamsize)(sz < 16 ? sz : 16);
+            probe.read(reinterpret_cast<char *>(head), want);
+            const std::streamsize got = probe.gcount();
+            if (got >= 4) {
+                const bool headEbml = head[0] == 0x1A && head[1] == 0x45 && head[2] == 0xDF && head[3] == 0xA3;
+                const bool headMp4 = got >= 12 && std::memcmp(head + 4, "ftyp", 4) == 0;
+                const bool headAdts = got >= 2 && head[0] == 0xFF && (head[1] & 0xF6) == 0xF0;
+                if (headEbml || headMp4 || headAdts) {
+                    xdec::DecodedAudio dec;
+                    if (!xdec::decodeMediaFoundationFromPath(path, dec, err)) return false;
+                    return detail::finishAudio(std::move(dec.pcm), dec.channels, dec.sample_rate, out, err);
+                }
+            }
+        }
+    }
+
     std::vector<uint8_t> buf;
     if (!detail::readFile(path, buf, err)) return false;
     if (buf.size() < 12) {

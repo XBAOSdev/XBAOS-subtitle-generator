@@ -261,6 +261,63 @@ const followTail = ref(true)
 const showJump = computed(() => !followTail.value && meeting.isRecording)
 
 const NEAR_BOTTOM = 96
+/** 新内容把页面撑开时，滚到底的缓动用时（毫秒） */
+const FOLLOW_MS = 520
+
+/*
+ * 跟随到底的动画自己按帧改 scrollTop。
+ *
+ * 不能用原生 smooth：中途又有新内容时两个动画会抢 scrollTop；也不能直接
+ * scrollTop = scrollHeight —— 那就是「瞬间被顶上去」。这里用 easeOutQuart：
+ * 开头快、末尾慢慢停，新段落从视口下方把上面的内容平滑顶上去。
+ */
+let followRaf = 0
+let followAnim: { from: number; to: number; start: number; dur: number; last: number } | null = null
+
+function easeOutQuart(t: number): number {
+  return 1 - Math.pow(1 - t, 4)
+}
+
+function cancelFollowAnim(): void {
+  if (followRaf) cancelAnimationFrame(followRaf)
+  followRaf = 0
+  followAnim = null
+}
+
+function stepFollow(now: number): void {
+  const el = bodyEl.value
+  const anim = followAnim
+  if (!el || !anim) {
+    followRaf = 0
+    return
+  }
+  const t = Math.min(1, (now - anim.start) / anim.dur)
+  const value = anim.from + (anim.to - anim.from) * easeOutQuart(t)
+  anim.last = value
+  el.scrollTop = value
+  if (t >= 1) {
+    el.scrollTop = anim.to
+    followAnim = null
+    followRaf = 0
+    followTail.value = true
+    return
+  }
+  followRaf = requestAnimationFrame(stepFollow)
+}
+
+/** 从当前位置缓动到 target；中途再调一次会从当下位置重新起步，不跳 */
+function animateFollowTo(target: number, dur = FOLLOW_MS): void {
+  const el = bodyEl.value
+  if (!el) return
+  const from = el.scrollTop
+  if (Math.abs(target - from) < 0.5) {
+    cancelFollowAnim()
+    el.scrollTop = target
+    return
+  }
+  followAnim = { from, to: target, start: performance.now() - 16, dur, last: el.scrollTop }
+  if (!followRaf) followRaf = requestAnimationFrame(stepFollow)
+}
 
 function syncFollow(): void {
   const el = bodyEl.value
@@ -269,11 +326,35 @@ function syncFollow(): void {
   followTail.value = gap <= NEAR_BOTTOM
 }
 
+/** 滚动事件：动画期间先看位置是不是被用户自己挪走了（滚轮、拖滚动条、触摸） */
+function onBodyScroll(): void {
+  const el = bodyEl.value
+  if (!el) return
+  if (followAnim) {
+    if (Math.abs(el.scrollTop - followAnim.last) > 2) {
+      cancelFollowAnim()
+      syncFollow()
+    }
+    return
+  }
+  syncFollow()
+}
+
+/** 用户主动滚动时立即让出跟随，交给下一次滚动事件更新 followTail */
+function onBodyWheel(): void {
+  if (followAnim) cancelFollowAnim()
+}
+
 function scrollToTail(smooth = false): void {
   const el = bodyEl.value
   if (!el) return
-  el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
   followTail.value = true
+  const target = Math.max(0, el.scrollHeight - el.clientHeight)
+  if (smooth) animateFollowTo(target, 380)
+  else {
+    cancelFollowAnim()
+    el.scrollTop = target
+  }
 }
 
 /** 刚出现过的段落 key。只给它们播入场动画，播完就摘掉 —— 一直挂着 filter 会形成层叠上下文 */
@@ -292,14 +373,34 @@ watch(
   },
 )
 
-/** 段落增加或变长都要跟：同一段合并进新句子时长度也会变 */
+/*
+ * 段落增加或变长都要跟：同一段合并进新句子时长度也会变。
+ *
+ * 只有「本来就停在底部」时才动滚动条：这时新段落从视口下方进来，把上面的
+ * 内容平滑顶上去。用户翻了历史就不动 scrollTop —— 已有内容在屏幕上原地不动，
+ * 新段落自己按 rowIn 从下往上浮入（它本来就在视口外的位置）。
+ */
 watch(
-  () => paragraphs.value.reduce((n, p) => n + p.text.length, 0),
+  [() => paragraphs.value.length, () => paragraphs.value.reduce((n, p) => n + p.text.length, 0)],
   () => {
     if (!meeting.isRecording || !followTail.value) return
-    nextTick(() => scrollToTail(false))
+    nextTick(() => {
+      const el = bodyEl.value
+      if (!el || !meeting.isRecording || !followTail.value) return
+      animateFollowTo(Math.max(0, el.scrollHeight - el.clientHeight), FOLLOW_MS)
+    })
   },
 )
+
+/** 底栏左下角的一行活动提示：程序现在在做什么 */
+const activityText = computed(() => {
+  if (meeting.phase === 'finishing') return meeting.finalizeStep || '正在收尾…'
+  if (!meeting.isRecording || meeting.phase === 'paused') return ''
+  if (liveKeys.value.length > 0) return '正在生成新段落…'
+  if (meeting.pending > 0) return '正在识别新的一段…'
+  if (meeting.aiFixBusy) return '正在校对纪要文字…'
+  return '正在听取发言…'
+})
 
 /**
  * 点空白就提交。
@@ -502,7 +603,7 @@ onBeforeUnmount(() => {
       <button type="button" class="is-quiet" @click="meeting.discardRecovery()">丢弃分段</button>
     </div>
 
-    <div ref="bodyEl" class="work__body" @scroll.passive="syncFollow">
+    <div ref="bodyEl" class="work__body" @scroll.passive="onBodyScroll" @wheel.passive="onBodyWheel">
       <div v-if="!paragraphs.length" class="work__empty">
         <template v-if="meeting.isRecording">
           <Icon name="wave" :size="22" />
@@ -728,6 +829,13 @@ onBeforeUnmount(() => {
       >
         <Icon name="chevron-down" :size="16" />
       </button>
+    </Transition>
+
+    <Transition name="activity">
+      <div v-if="activityText" class="work__activity" role="status" aria-live="polite">
+        <span class="work__activity-dot" aria-hidden="true" />
+        <span class="work__activity-text">{{ activityText }}</span>
+      </div>
     </Transition>
 
     <footer class="work__foot">
@@ -997,6 +1105,89 @@ onBeforeUnmount(() => {
 .jump-leave-to {
   opacity: 0;
   transform: translateX(-50%) translateY(18px);
+}
+
+/* ---- 底栏上方靠左的一行活动提示：程序现在正在干什么 ---- */
+.work__activity {
+  position: absolute;
+  left: var(--space-6);
+  bottom: 52px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-bg-surface) 86%, transparent);
+  box-shadow: var(--shadow-sm, 0 1px 3px rgb(0 0 0 / 14%));
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+
+.work__activity-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+  animation: activityPulse 1.5s ease-in-out infinite;
+}
+
+/* 文字上一道从左扫到右的光 */
+.work__activity-text {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--color-text-secondary);
+  background: linear-gradient(
+    90deg,
+    var(--color-text-secondary) 0%,
+    var(--color-text-secondary) 36%,
+    var(--color-text-primary) 50%,
+    var(--color-text-secondary) 64%,
+    var(--color-text-secondary) 100%
+  );
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: activitySweep 2.2s linear infinite;
+}
+
+@keyframes activitySweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+@keyframes activityPulse {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 出现与消失都是模糊过渡 */
+.activity-enter-active,
+.activity-leave-active {
+  transition:
+    opacity 260ms var(--ease-out),
+    filter 260ms var(--ease-out),
+    transform 260ms var(--ease-out);
+}
+
+.activity-enter-from,
+.activity-leave-to {
+  opacity: 0;
+  filter: blur(6px);
+  transform: translateY(4px);
 }
 
 .work__head {

@@ -361,6 +361,7 @@ function consumeAnchor(): void {
  */
 onActivated(() => {
   void refreshModelsDir()
+  void refreshApi()
   consumeAnchor()
 })
 

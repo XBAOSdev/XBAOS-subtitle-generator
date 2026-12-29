@@ -2899,6 +2899,12 @@ const OPT: PunctuationOptions = { zh: 'strip-split', en: 'keep' }
       /文件超过 256 MB/.test(readSource('engine/src/audio.hpp')),
     '视频文件动辄上 GB，整份读进内存再整段解码，不挡就是 bad_alloc 直接崩',
   )
+  check(
+    'MP4 / MKV 等大视频改走文件路径让系统解码器按需读，不再被 256 MB 的整文件上限挡住',
+    /decodeMediaFoundationFromPath\(path, dec, err\)/.test(readSource('engine/src/audio.hpp')) &&
+      /MFCreateSourceReaderFromURL/.test(readSource('engine/src/decoders/mfdec.cpp')),
+    '整份视频读进内存既慢又费内存，视频里要的只是音轨',
+  )
   const cacheExts =
     readSource('electron/media-cache.js').match(/SYSTEM_DECODER_EXTS = new Set\(\[([^\]]*)\]\)/)?.[1] ??
     ''

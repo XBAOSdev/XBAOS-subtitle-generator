@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 实时纪要 AI 纠错的用量胶囊：底栏一小段「AI 纠错 · N token」，
+ * 实时纪要 AI 纠错的用量胶囊：底栏一小段「AI 纠错 781 token」，
  * 悬停（或键盘聚焦）显示明细。只显示 Token，不显示金额。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { MeetingAiFixMeta } from '@/types/meeting'
 import { API_PROVIDER_PRESETS } from '@/data/apiProviders'
 import Icon from '@/components/Icon.vue'
@@ -20,7 +20,7 @@ function fmt(n: number | null | undefined): string {
 const chipText = computed(() => {
   const t = totals.value
   if (!t) return ''
-  return t.metered ? `AI 纠错 · ${fmt(t.total)} token` : 'AI 纠错 · 用量未知'
+  return t.metered ? `AI 纠错 ${fmt(t.total)} token` : 'AI 纠错 用量未知'
 })
 
 const providerLabel = computed(() => {
@@ -37,21 +37,47 @@ const updatedText = computed(() => {
   const p = (n: number): string => String(n).padStart(2, '0')
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 })
+
+/*
+ * 浮层相对胶囊水平居中；贴到窗口边时往里收，不让它被截掉。
+ * 固定定位到窗口坐标系，所以下方滚动内容再多也不会把它挤偏。
+ */
+const btnEl = ref<HTMLElement | null>(null)
+const popStyle = ref<Record<string, string>>({})
+const POP_WIDTH = 248
+const POP_GAP = 8
+const VIEW_MARGIN = 12
+
+function placePop(): void {
+  const el = btnEl.value
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  const maxLeft = Math.max(VIEW_MARGIN, window.innerWidth - POP_WIDTH - VIEW_MARGIN)
+  const left = Math.min(Math.max(r.left + r.width / 2 - POP_WIDTH / 2, VIEW_MARGIN), maxLeft)
+  // top 对准胶囊上沿留出间距，再用 translateY(-100%) 把整张浮层放到它上面
+  popStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(r.top - POP_GAP)}px` }
+}
 </script>
 
 <template>
   <button
     v-if="visible && totals"
+    ref="btnEl"
     class="aifix"
     type="button"
     :aria-label="`${chipText}，查看明细`"
+    @mouseenter="placePop"
+    @focus="placePop"
   >
-    <Icon name="zap" :size="11" />
+    <Icon name="zap" :size="12" />
     <span>{{ chipText }}</span>
-    <span class="aifix__pop" role="tooltip">
+    <span class="aifix__pop" role="tooltip" :style="popStyle">
       <span class="aifix__head">
         <span class="aifix__title">实时纪要 AI 纠错</span>
-        <span class="aifix__model">{{ providerLabel }} · {{ fix?.model || '—' }}</span>
+        <span class="aifix__model">
+          <span>{{ providerLabel }}</span>
+          <span class="mono">{{ fix?.model || '—' }}</span>
+        </span>
       </span>
       <span v-if="totals.metered" class="aifix__grid">
         <span class="aifix__cap">输入 Token</span>
@@ -77,51 +103,50 @@ const updatedText = computed(() => {
 </template>
 
 <style scoped>
+/* 和底栏的其他 .btn--sm 同一个规格：圆角矩形、底栏面色、边框与 hover */
 .aifix {
-  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
+  gap: var(--space-2);
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  background: transparent;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: default;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
 }
 
 .aifix:hover,
 .aifix:focus-visible {
-  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
   border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
   outline: none;
 }
 
 .aifix__pop {
   display: none;
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  z-index: 40;
+  position: fixed;
+  z-index: 50;
   width: 248px;
-  padding: 0 0 8px;
+  max-width: calc(100vw - 24px);
+  transform: translateY(-100%);
+  pointer-events: none;
   text-align: left;
   white-space: normal;
   color: var(--color-text-primary);
   font-size: 12px;
-}
-
-.aifix__pop::after {
-  /* 透明垫片：鼠标从胶囊移到浮层时不会经过空隙丢掉 hover */
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: var(--radius-md);
+  font-weight: normal;
+  cursor: default;
 }
 
 .aifix:hover .aifix__pop,
@@ -134,7 +159,7 @@ const updatedText = computed(() => {
 .aifix__meta,
 .aifix__hint,
 .aifix__na {
-  background: var(--color-bg-surface);
+  background: var(--color-bg-raised);
   border-left: 1px solid var(--color-border);
   border-right: 1px solid var(--color-border);
 }
@@ -149,11 +174,14 @@ const updatedText = computed(() => {
 }
 
 .aifix__title {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--color-text-primary);
 }
 
 .aifix__model {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   color: var(--color-text-secondary);
   font-size: 11px;
 }

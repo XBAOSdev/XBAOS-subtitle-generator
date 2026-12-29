@@ -49,4 +49,10 @@ bool decodeOggOpus(const uint8_t *data, size_t size, DecodedAudio &out, std::str
  */
 bool decodeMediaFoundation(const uint8_t *data, size_t size, DecodedAudio &out, std::string &err);
 
+/**
+ * 同上的文件路径入口：交给系统解码器自己从磁盘按需读（不把整个文件读进内存）。
+ * 给 MP4 / MOV / MKV 这类大视频用 —— 里面有价值的只有那条通常很小的音轨。
+ */
+bool decodeMediaFoundationFromPath(const std::string &path, DecodedAudio &out, std::string &err);
+
 } // namespace xdec

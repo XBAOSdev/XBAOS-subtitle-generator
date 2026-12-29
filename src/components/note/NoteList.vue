@@ -9,13 +9,15 @@
  * 行右侧的三个操作直接铺开，不再收进二级菜单 —— 一行只有三个图标，
  * 最窄的三百像素栏位也放得下。
  */
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useMeetingStore } from '@/stores/meeting'
+import { useUiStore } from '@/stores/ui'
 import Icon from '@/components/Icon.vue'
 import { formatBytes } from '@/utils/format'
 import type { MeetingSummary } from '@/types/meeting'
 
 const meeting = useMeetingStore()
+const ui = useUiStore()
 
 const renamingId = ref<string | null>(null)
 const renameText = ref('')
@@ -33,6 +35,57 @@ const usage = computed(() => {
 const diarizeOn = computed({
   get: () => meeting.diarizeOn,
   set: (value: boolean) => void meeting.setDiarize(value),
+})
+
+/* ---- AI 纠错开关：读写 API 管理里「实时纪要」那一项 ---- */
+const apiBridge = window.xbaos?.api
+const aiFixOn = ref(false)
+const aiFixBusy = ref(false)
+
+async function refreshAiFix(): Promise<void> {
+  if (!apiBridge) return
+  try {
+    const cfg = await apiBridge.getConfig()
+    aiFixOn.value = cfg.enabled.meeting === true
+  } catch {
+    /* 读不到就按关闭显示 */
+  }
+}
+
+async function onAiFixToggle(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const want = input.checked
+  if (!apiBridge) {
+    input.checked = aiFixOn.value
+    return
+  }
+  if (want === aiFixOn.value) return
+  aiFixBusy.value = true
+  try {
+    const cfg = await apiBridge.getConfig()
+    const res = await apiBridge.saveConfig({
+      enabled: { review: cfg.enabled.review, translate: cfg.enabled.translate, meeting: want },
+    })
+    aiFixOn.value = res.config.enabled.meeting === true
+    input.checked = aiFixOn.value
+    if (!res.ok) ui.notify('error', 'AI 纠错设置未保存', res.message)
+  } catch (err) {
+    input.checked = aiFixOn.value
+    ui.notify('error', 'AI 纠错设置未保存', err instanceof Error ? err.message : String(err))
+  } finally {
+    aiFixBusy.value = false
+  }
+}
+
+onMounted(() => {
+  void refreshAiFix()
+  window.addEventListener('focus', refreshAiFix)
+})
+onActivated(() => {
+  void refreshAiFix()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshAiFix)
 })
 
 function onSpeakerHint(event: Event): void {
@@ -313,6 +366,20 @@ function openRoot(): void {
                 :value="meeting.speakerHint || ''"
                 @change="onSpeakerHint"
               />
+            </section>
+
+            <section class="setblock">
+              <div class="setblock__head"><span>AI 纠错</span></div>
+              <label class="switch">
+                <input
+                  type="checkbox"
+                  :checked="aiFixOn"
+                  :disabled="!apiBridge || aiFixBusy"
+                  @change="onAiFixToggle"
+                />
+                <span class="switch__track" />
+                <span class="switch__label">{{ aiFixOn ? '开启' : '关闭' }}</span>
+              </label>
             </section>
           </div>
         </section>

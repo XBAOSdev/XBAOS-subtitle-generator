@@ -594,6 +594,8 @@ export const useMeetingStore = defineStore('meeting', () => {
    * 任何失败都保留识别原文，只把 token 累计记到当前纪要的 aiFix 上。
    */
   const aiFixPending: string[] = []
+  /** 是否正在等一批纠错的结果（底栏活动提示用） */
+  const aiFixBusy = ref(false)
   let aiFixTimer: number | null = null
   let aiFixInFlightTask: Promise<void> | null = null
   let aiFixGen = 0
@@ -634,6 +636,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     aiFixStopped = true
     aiFixPaused = false
     aiFixFailStreak = 0
+    aiFixBusy.value = false
   }
 
   /** 新识别出的字幕段落排进纠错队列；攒够一批或空闲计时到点后发送 */
@@ -694,7 +697,8 @@ export const useMeetingStore = defineStore('meeting', () => {
     let chars = 0
     for (const id of aiFixPending) {
       const seg = byId.get(id)
-      if (!seg) continue
+      // 已被清空/改没了的段落不发：空行送给模型没有意义
+      if (!seg || !seg.text.trim()) continue
       const len = meetingFixChars(seg.text)
       if (picked.length > 0 && (chars + len > MEETING_FIX_MAX_BATCH_CHARS || picked.length >= 40)) {
         rest.push(id)
@@ -719,10 +723,14 @@ export const useMeetingStore = defineStore('meeting', () => {
     let res:
       | Awaited<ReturnType<NonNullable<typeof api>['chat']>>
       | { ok: false; message: string }
+    aiFixBusy.value = true
     try {
       res = await api.chat({ task: 'meeting', prompt: req.prompt, system: req.system })
     } catch (err) {
       res = { ok: false, message: err instanceof Error ? err.message : String(err) }
+    } finally {
+      // 已经换了一份纪要/一场录音时不碰新的忙碌状态
+      if (gen === aiFixGen) aiFixBusy.value = false
     }
     // 已经切走/开了另一场录音：结果作废，不动新文档
     if (gen !== aiFixGen || doc.value !== d) return
@@ -2082,6 +2090,7 @@ export const useMeetingStore = defineStore('meeting', () => {
     finalizeStep,
     diarizePercent,
     captureMode,
+    aiFixBusy,
     abortDiarize,
     startRecording,
     pause,
