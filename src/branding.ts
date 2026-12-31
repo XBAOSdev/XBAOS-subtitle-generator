@@ -29,7 +29,7 @@ export const branding = {
   updateSite: 'https://subtitle.xbaos.com.cn',
   updateSiteLabel: 'subtitle.xbaos.com.cn',
   /** 版权行 */
-  copyright: '© 2026 XBAOS',
+  copyright: '©2026-2027 XBAOS',
   /**
    * 安装目录片段与数据目录。
    *

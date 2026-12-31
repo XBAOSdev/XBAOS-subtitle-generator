@@ -90,7 +90,7 @@ Open-Font-License-1.1.txt。
 
 const head = [
   '小包听幕',
-  '版权所有 © 2026 XBAOS（https://www.xbaos.com.cn）',
+  '版权所有 ©2026-2027 XBAOS（https://www.xbaos.com.cn）',
   '',
   `安装器许可页 | ${LEGAL_EFFECTIVE}`,
   '',
