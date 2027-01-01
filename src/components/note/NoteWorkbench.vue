@@ -1228,8 +1228,8 @@ onBeforeUnmount(() => {
 }
 
 .work__status {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
 }
 
 .work__status.is-live {
@@ -1284,7 +1284,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   text-align: center;
 }
 
@@ -1296,7 +1296,7 @@ onBeforeUnmount(() => {
 
 .work__empty span {
   max-width: 420px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.7;
 }
 
@@ -1430,7 +1430,7 @@ onBeforeUnmount(() => {
 .mrow__time {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   padding: 0 2px;
   border-radius: var(--radius-sm);
 }
@@ -1843,7 +1843,7 @@ onBeforeUnmount(() => {
 
 .work__foot-note {
   font-size: 11px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 
 .work__foot-gap {

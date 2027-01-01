@@ -1045,7 +1045,7 @@ function openExport(): void {
   max-width: 34em;
   font-size: var(--font-size-sm);
   line-height: var(--line-base);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 
 .editor__empty > .btn {
@@ -1249,9 +1249,9 @@ function openExport(): void {
 .aitip {
   position: relative;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-ai-border);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-ai-subtle, var(--color-bg-subtle));
+  background: var(--color-bg-inset);
   font-size: var(--font-size-xs);
   line-height: var(--line-base);
 }
@@ -1264,8 +1264,8 @@ function openExport(): void {
 }
 
 .aitip__never {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
 }
 
 .aitip__never:hover {
@@ -1288,7 +1288,7 @@ function openExport(): void {
 }
 
 .aitip__text {
-  color: var(--color-text-primary);
+  color: var(--color-text-secondary);
 }
 
 /* 校验列表 */
@@ -1311,8 +1311,8 @@ function openExport(): void {
 }
 
 .issues__count {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
 }
 
 .issues__list {
@@ -1329,7 +1329,7 @@ function openExport(): void {
   padding: var(--space-2);
   border-radius: var(--radius-sm);
   text-align: left;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
 }
 
@@ -1370,7 +1370,7 @@ function openExport(): void {
 
 .issues__more {
   padding: var(--space-1) var(--space-2);
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
 }
 </style>

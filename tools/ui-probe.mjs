@@ -199,7 +199,8 @@ const scenarios = {
   async 'sidebar-tools'(cdp) {
     await goto(cdp, BASE + '/?demo=1&view=editor')
     const info = await cdp.evaluate(`(() => {
-      const tools = [...document.querySelectorAll('.filetree__tool')]
+      // 「收起侧栏」属于这一栏自己的显隐控制，不是项目级操作，单独排在最右端。
+      const tools = [...document.querySelectorAll('.filetree__tool:not(.filetree__tool--end)')]
       return {
         count: tools.length,
         titles: tools.map((b) => b.title),
@@ -621,14 +622,15 @@ const scenarios = {
             labels: btns.map((b) => b.textContent.trim()),
             right: Math.round(window.innerWidth - last.right),
             bottom: Math.round(window.innerHeight - last.bottom),
+            barGap: Math.round(bar.getBoundingClientRect().bottom - last.bottom),
           }
         })()`)
 
       const step1Foot = await footGeo()
       check('第 1 步的动作按钮在底栏里', !!step1Foot, JSON.stringify(step1Foot))
       check(
-        '按钮贴在窗口右下角',
-        !!step1Foot && step1Foot.right <= 24 && step1Foot.bottom <= 24,
+        '按钮钉在底部横条右端',
+        !!step1Foot && step1Foot.right <= 24 && step1Foot.barGap <= 24,
         JSON.stringify(step1Foot),
       )
 
@@ -1015,8 +1017,8 @@ const scenarios = {
         JSON.stringify(step2Foot?.labels),
       )
       check(
-        '第 2 步的按钮也在同一个位置上',
-        !!step2Foot && step2Foot.right <= 24 && step2Foot.bottom <= 24,
+        '第 2 步的按钮仍在底栏右端',
+        !!step2Foot && step2Foot.right <= 24 && step2Foot.barGap <= 24,
         JSON.stringify(step2Foot),
       )
       const clipLen = await cdp.evaluate(`window.__xbaosClip ? window.__xbaosClip.text.length : -1`)
@@ -1087,8 +1089,8 @@ const scenarios = {
         JSON.stringify(step3Foot?.labels),
       )
       check(
-        '第 3 步的按钮仍在右下角（三步位置一致）',
-        !!step3Foot && step3Foot.right <= 24 && step3Foot.bottom <= 24,
+        '第 3 步的按钮仍在底栏右端（三步位置一致）',
+        !!step3Foot && step3Foot.right <= 24 && step3Foot.barGap <= 24,
         JSON.stringify(step3Foot),
       )
 
@@ -3215,7 +3217,7 @@ const scenarios = {
     const groups = await cdp.evaluate(
       `[...document.querySelectorAll('.setnav__item')].map((b) => b.textContent.replace(/\\s+/g, ''))`,
     )
-    check('设置页有左侧分组导航', groups.length === 8, JSON.stringify(groups))
+    check('设置页有左侧分组导航', groups.length === 9, JSON.stringify(groups))
 
     // 底栏缓存读数常驻：浏览器预览没有缓存，这里应当是 0 B 而不是整块消失
     const cacheReadout = await cdp.evaluate(`(() => {
@@ -3233,7 +3235,7 @@ const scenarios = {
     // 隐藏的区块必须仍在 DOM 里：搜索与深链都靠全局查询找元素
     check(
       '未激活分组仍保留在 DOM（只是不显示）',
-      (await cdp.evaluate(`document.querySelectorAll('.setgroup').length`)) === 8,
+        (await cdp.evaluate(`document.querySelectorAll('.setgroup').length`)) === 9,
       String(await cdp.evaluate(`document.querySelectorAll('.setgroup').length`)),
     )
 
@@ -8542,7 +8544,7 @@ const scenarios = {
       diarizeChecked: !!document.querySelector('.notelist__settings .switch input')?.checked,
     }))()`)
     check('设置区不再有说明文字', settings.hints === 0, `${settings.hints} 条`)
-    check('录音设置分五组', settings.blocks === 5, `${settings.blocks} 组`)
+  check('录音设置分六组', settings.blocks === 6, `${settings.blocks} 组`)
     check('区分讲话人默认开启', settings.diarizeChecked === true, String(settings.diarizeChecked))
 
     // 选中只由复选框负责，点整行走的是另一条路（进入工作台）

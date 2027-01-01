@@ -120,12 +120,12 @@
 
 .recog .field__tag {
   font-size: 11px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 
 .recog .field__hint {
   font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   line-height: var(--line-base);
 }
 

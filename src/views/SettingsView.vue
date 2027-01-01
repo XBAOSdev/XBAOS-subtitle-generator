@@ -1991,7 +1991,7 @@ function reset(): void {
 
 .field__hint {
   font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 
 .grid-2 {
@@ -2048,6 +2048,7 @@ function reset(): void {
   border-radius: var(--radius-md);
   background: var(--color-bg-inset);
   margin-bottom: var(--space-2);
+  max-width: 520px;
 }
 
 .choice {

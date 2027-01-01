@@ -548,7 +548,7 @@ function openRoot(): void {
 
 .noterow__meta {
   font-size: 11px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -600,7 +600,7 @@ function openRoot(): void {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   text-align: center;
   padding: var(--space-8);
 }
@@ -613,7 +613,7 @@ function openRoot(): void {
 
 .notelist__empty span {
   max-width: 380px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.7;
 }
 
@@ -639,7 +639,7 @@ function openRoot(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: var(--weight-medium);
   color: var(--color-text-secondary);
 }
@@ -691,7 +691,7 @@ function openRoot(): void {
   border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 

@@ -57,6 +57,7 @@
     --color-text-primary: #e6e6e6;
     --color-text-secondary: #a1a1a1;
     --color-text-tertiary: #757575;
+    --color-text-hint: #8c8c8c;
     --color-text-disabled: #565656;
     --color-text-inverse: #141414;
 
@@ -165,6 +166,7 @@
   --color-text-primary: #e6e6e6;
   --color-text-secondary: #a1a1a1;
   --color-text-tertiary: #757575;
+  --color-text-hint: #8c8c8c;
   --color-text-disabled: #565656;
   --color-text-inverse: #141414;
 

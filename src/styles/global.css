@@ -676,7 +676,7 @@ body.is-dragging {
 
 .hint {
   font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   line-height: var(--line-loose);
 }
 
@@ -806,7 +806,8 @@ kbd {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  min-height: 40px;
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--color-border-subtle);
 }
 

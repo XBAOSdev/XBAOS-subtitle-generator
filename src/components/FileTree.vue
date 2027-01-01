@@ -877,7 +877,7 @@ function closeAll(): void {
 
 .filetree__count {
   font-size: 11px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 
 /* 搜索框：让标题与计数分居两侧，输入框吃掉中间的宽度 */
@@ -889,7 +889,7 @@ function closeAll(): void {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-bg-base);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--color-text-primary);
   outline: none;
 }
@@ -1242,7 +1242,7 @@ function closeAll(): void {
 
 .filetree__meta {
   font-size: 11px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

@@ -478,8 +478,8 @@ const SUBTITLE_LABELS = SUBTITLE_EXTS.map((ext) => ext.toUpperCase())
   position: absolute;
   left: var(--space-2);
   top: var(--space-2);
-  font-size: 10px;
-  color: var(--color-text-tertiary);
+  font-size: 11px;
+  color: var(--color-text-hint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -562,8 +562,8 @@ const SUBTITLE_LABELS = SUBTITLE_EXTS.map((ext) => ext.toUpperCase())
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 10px;
-  color: var(--color-text-tertiary);
+  font-size: 11px;
+  color: var(--color-text-hint);
   white-space: nowrap;
   overflow: hidden;
 }
@@ -612,7 +612,7 @@ const SUBTITLE_LABELS = SUBTITLE_EXTS.map((ext) => ext.toUpperCase())
   border-style: dashed;
   border-color: var(--color-border-strong);
   background: transparent;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   cursor: pointer;
 }
 
@@ -667,7 +667,7 @@ const SUBTITLE_LABELS = SUBTITLE_EXTS.map((ext) => ext.toUpperCase())
 }
 
 .board__fmt--muted {
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 
 .board__why {

@@ -667,8 +667,8 @@ function rewrap(): void {
 }
 
 .toolpanel__note {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
 }
 
 /*
@@ -679,7 +679,7 @@ function rewrap(): void {
  * 这行是本区块唯一的范围说明，读不清等于没有。
  */
 .toolpanel__scope {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
 }
 
@@ -742,8 +742,8 @@ function rewrap(): void {
 
 .inline__count {
   flex: none;
-  font-size: 10px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -768,7 +768,7 @@ function rewrap(): void {
   height: 22px;
   padding: 0 var(--space-2);
   border-radius: 3px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -798,7 +798,7 @@ function rewrap(): void {
 }
 
 .inline__hint {
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-hint);
 }
 </style>

@@ -133,7 +133,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .modal__subtitle {
   margin-top: 3px;
   font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
   line-height: var(--line-base);
 }
 

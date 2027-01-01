@@ -2217,7 +2217,6 @@ onBeforeUnmount(() => {
 .cues {
   margin: 0 0 var(--space-2) 22px;
   padding: var(--space-1) 0 var(--space-1) var(--space-3);
-  border-left: 2px solid var(--color-border);
 }
 
 .cues__head {
@@ -2360,7 +2359,6 @@ onBeforeUnmount(() => {
 .result {
   margin: 0 0 var(--space-2) var(--space-5);
   padding: var(--space-2) var(--space-3);
-  border-left: 2px solid var(--color-border);
 }
 
 .result__stat {

@@ -1704,8 +1704,9 @@ function onKeydown(event: KeyboardEvent): void {
   height: 32px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-bg-inset);
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-medium);
+  color: var(--color-text-secondary);
 }
 
 .subtable__body {
@@ -2020,6 +2021,6 @@ function onKeydown(event: KeyboardEvent): void {
   padding: var(--space-10) var(--space-6);
   text-align: center;
   font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-hint);
 }
 </style>
